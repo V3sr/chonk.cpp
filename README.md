@@ -90,7 +90,7 @@ Five standalone patches target `ggml-org/llama.cpp` `master` (submitted upstream
 
 | Patch | Change | Status | Link |
 | --- | --- | --- | --- |
-| [llama.cpp 01](release_bundle/upstream_prs/01_llamacpp_cuda_lightning_indexer_fp32_tile/PR_BODY.md) | Avoid half2 narrowing in the 4-head CUDA lightning indexer tile | Patch ready (upstream 1-at-a-time) | [patch](release_bundle/upstream_prs/UPSTREAM_PR_AUDIT.md) |
+| [llama.cpp 01](release_bundle/upstream_prs/01_llamacpp_cuda_lightning_indexer_fp32_tile/PR_BODY.md) | Preserve key precision in the 4-head CUDA lightning indexer | Open upstream | [#35101](https://github.com/ggml-org/llama.cpp/pull/35101) |
 | [llama.cpp 02](release_bundle/upstream_prs/02_llamacpp_cuda_argmax_tiebreak_parity/PR_BODY.md) | Fix CUDA ARGMAX lowest-index tie-breaking and leading-NaN parity | Patch ready (upstream 1-at-a-time) | [patch](release_bundle/upstream_prs/UPSTREAM_PR_AUDIT.md) |
 | [llama.cpp 03](release_bundle/upstream_prs/03_llamacpp_cuda_moe_cache_fill_streaming/PR_BODY.md) | Stream MoE cache fills with `__ldcs` and skip hit-only layers | Patch ready (upstream 1-at-a-time) | [patch](release_bundle/upstream_prs/UPSTREAM_PR_AUDIT.md) |
 | [llama.cpp 04](release_bundle/upstream_prs/04_llamacpp_nemochonk_shortcut_moe_overlap/PR_BODY.md) | Overlap NemoChonk shortcut MoE cache fills with mixer and shared FFN | Patch ready (upstream 1-at-a-time) | [patch](release_bundle/upstream_prs/UPSTREAM_PR_AUDIT.md) |
