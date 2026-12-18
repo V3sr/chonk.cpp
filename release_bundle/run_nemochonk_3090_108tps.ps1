@@ -1,25 +1,38 @@
 <#
 .SYNOPSIS
-One-command single-RTX-3090 (24 GB) launcher for NemoChonk-Nano-95B-A7B-Preview
-using the verified Arm E++ stack (107.92 tok/s median / 108.26 tok/s replicate max on 4k/128,
-99.41 tok/s short-prompt warm median, 21.88 GiB / 22,404 MiB peak dedicated VRAM).
-
+Run chonk.cpp v1.1 on one RTX 3090 with Q8_0-MXFP4 and MTP-2.
 .EXAMPLE
-.\run_nemochonk_3090_108tps.ps1 -BinDir ".\bin" -ModelPath "E:\models\nemochonk-nano\q8_trunk_mxfp4\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf" -DraftPath "E:\models\nemochonk-nano\mtp_quant\mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf"
+.\run_nemochonk_3090_108tps.ps1 -BinDir .\bin -ModelRoot E:\models\nemochonk-nano -Q6K
 #>
 param(
     [Parameter(Mandatory = $true)][string]$BinDir,
-    [Parameter(Mandatory = $true)][string]$ModelPath,
+    [string]$ModelPath,
     [string]$DraftPath = "",
-    [int]$CacheMiB = 12447,
+    [ValidateRange(0, 2147483647)][int]$CacheMiB = 0,
     [int]$CtxSize = 16384,
     [int]$Port = 8080,
     [int]$FillCtas = 4,
     [switch]$Jinja,
-    [switch]$DemoStream20s
+    [switch]$DemoStream20s,
+    [string]$ModelRoot,
+    [switch]$Q6K
 )
 
 $ErrorActionPreference = "Stop"
+if ($ModelRoot) {
+    if ($ModelPath) { throw "Use -ModelRoot or -ModelPath, not both." }
+    $target = if ($Q6K) { "q6k_trunk_mxfp4\NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf" }
+              else { "q8_trunk_mxfp4\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf" }
+    $ModelPath = Join-Path $ModelRoot $target
+    if (-not $DraftPath) {
+        $DraftPath = Join-Path $ModelRoot "mtp_quant\mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf"
+    }
+} elseif (-not $ModelPath -or $Q6K) {
+    throw "Use -ModelRoot with optional -Q6K, or supply a GGUF via -ModelPath."
+}
+# The 32K Q6_K retry reserved more space outside the expert cache.
+$fitMargin = if ($CtxSize -ge 32768 -and ($Q6K -or $ModelPath -match 'Q6_K')) { 4096 } else { 3776 }
+
 $serverExe = Join-Path $BinDir "llama-server.exe"
 if (-not (Test-Path $serverExe)) { throw "Missing llama-server.exe in $BinDir" }
 if (-not (Test-Path $ModelPath)) { throw "Missing model GGUF: $ModelPath" }
@@ -31,7 +44,12 @@ $env:LLAMA_MOE_CACHE_STATS = "1"
 $env:LLAMA_MOE_CACHE_FILL_CTAS = "$FillCtas"
 $env:LLAMA_MMVQ_MXFP4_REUSE = "0"
 $env:LLAMA_DRAFT_GPU_ARGMAX = "1"
-$env:LLAMA_MOE_CACHE_BORROW = "0"
+$env:LLAMA_MOE_CACHE_BORROW = "1"
+$env:LLAMA_MOE_PREFILL_STREAM = "1"
+$env:LLAMA_MOE_PREFILL_STREAM_SELECTIVE = "1"
+$env:LLAMA_MOE_CACHE_MAX_IN_GRAPH = "8"
+$env:LLAMA_TARGET_GREEDY_ARGMAX = "1"
+$env:LLAMA_CHONK_GRAPH_CACHE = "1"
 
 $argsList = @(
     "-m", $ModelPath,
@@ -49,11 +67,16 @@ $argsList = @(
     "-lm", "none",
     "-t", "16",
     "-tb", "16",
-    "-ub", "512",
-    "-b", "512",
-    "--moe-cache-mib", "$CacheMiB",
-    "--moe-cache-cpu-share", "0.00"
+    "-ub", "4096",
+    "-b", "4096",
+    "--temp", "0",
+    "--seed", "35028"
 )
+if ($CacheMiB) {
+    $argsList += @("--moe-cache-mib", "$CacheMiB", "--moe-cache-cpu-share", "0.00")
+} else {
+    $argsList += @("--moe-cache-fit", "-fitt", "$fitMargin")
+}
 if ($Jinja -or $DemoStream20s) {
     $argsList += "--jinja"
 }
@@ -66,11 +89,11 @@ if ($DraftPath -ne "") {
         "--spec-draft-n-max", "2",
         "--spec-draft-sampling", "greedy",
         "--spec-draft-ngl", "all",
-        "--spec-draft-n-ubatch", "64"
+        "--spec-draft-n-ubatch", "256"
     )
 }
 
-Write-Host "Starting NemoChonk-Nano-95B Arm E++ on RTX 3090 (port $Port, cache ${CacheMiB} MiB, CTA=${FillCtas})..."
+Write-Host "Starting chonk.cpp v1.1 on RTX 3090 (port $Port, context $CtxSize)..."
 if (-not $DemoStream20s) {
     & $serverExe @argsList
     exit $LASTEXITCODE
@@ -86,7 +109,7 @@ try {
         } catch {}
         Start-Sleep -Seconds 1
     }
-    Write-Host "`n=== LIVE SINGLE RTX 3090 STREAM (NemoChonk-Nano-95B Q8_0-MXFP4, Arm E++) ===`n"
+    Write-Host "`n=== LIVE SINGLE RTX 3090 STREAM (NemoChonk-Nano-95B, chonk.cpp v1.1) ===`n"
     $body = @{
         model = "nemochonk-nano-95b"
         messages = @(

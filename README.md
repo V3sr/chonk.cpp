@@ -1,10 +1,8 @@
 ﻿# chonk.cpp
 
-**Mistral 5 Nano (95B) at 107.9 tok/s on one 24 GB RTX 3090.** That's the median for 128 generated tokens after a 4,096-token prompt. The same setup read the prompt at 576 tok/s.
+**Mistral 5 Nano (95B) on one RTX 3090.** With Q8_0 and MTP-2 on, v1.1 processed prompts **3.6x to 4.2x faster** than v1 across 4K, 16K and 32K. At 32K, decode went from 67.63 to 79.33 tok/s (+17.3%).
 
-On a short Python prompt, stock `llama.cpp` generated 28.0 tok/s cold. With chonk.cpp I got **93.1 cold and 99.4 warm**.
-
-The native MXFP4 experts stay in system RAM. The test PC had 64 GB of RAM and used up to 21.88 GiB of dedicated VRAM.
+With Q6_K, I got **1,605 tok/s** on 4K of mixed prose, or **2.55 s** of prefill. The demo below shows v1.
 
 [Run on Windows](#windows-quickstart) | [See the benchmarks](#benchmarks) | [Check output quality](#output-checks) | [Try Colab G4](#colab-g4)
 
@@ -14,20 +12,14 @@ The native MXFP4 experts stay in system RAM. The test PC had 64 GB of RAM and us
 
 ## Windows quickstart
 
-You need a [patched llama.cpp build](#patches), both the 49.72 GiB Q8_0-MXFP4 target and 1.80 GiB MTP-2 draft GGUF (both hosted on [Hugging Face](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF)). The launcher starts a local server. It assumes you already have the binaries and weights.
-
-From the repo root, set `$root` to your weights directory and `$bin` to the folder containing the patched `llama-server.exe`.
+Rebuild [llama.cpp with the v1.1 patch](#patches). Put the [Q8_0-MXFP4 target and MTP-2 draft](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF) under `q8_trunk_mxfp4` and `mtp_quant` in your weights directory.
 
 ```powershell
-$root = 'E:\models\nemochonk-nano'
-$bin = '.\bin'
-$model = Join-Path $root 'q8_trunk_mxfp4\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf'
-$draft = Join-Path $root 'mtp_quant\mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf'
 $launcher = '.\release_bundle\run_nemochonk_3090_108tps.ps1'
-& $launcher -BinDir $bin -ModelPath $model -DraftPath $draft
+& $launcher -BinDir '.\bin' -ModelRoot 'E:\models\nemochonk-nano'
 ```
 
-The [launcher](release_bundle/run_nemochonk_3090_108tps.ps1) listens on `127.0.0.1:8080`. For a cold and warm comparison, send the same prompt twice with temperature 0, seed 35028 and `cache_prompt=false`.
+The [launcher](release_bundle/run_nemochonk_3090_108tps.ps1) defaults to Q8_0-MXFP4 at 16K on `127.0.0.1:8080`. For the optional Q6_K-MXFP4 speed tier, put its GGUF in `q6k_trunk_mxfp4` and add `-Q6K`. It edged out Q8_0 at 16K decode but trailed at 32K.
 
 ### Colab G4
 
@@ -38,6 +30,20 @@ The notebook targets a 96 GB RTX PRO 6000 Blackwell. The benchmarks below ran on
 ## Benchmarks
 
 I used one RTX 3090, a Ryzen 9 9950X3D2, 64 GB DDR5 and Windows 11. The base was [llama.cpp #35028](https://github.com/ggml-org/llama.cpp/pull/35028) at `80ca635e13fe0baadbb82861e5937b0400ce7ba2`.
+
+**v1.1 vs v1, Q8_0-MXFP4, MTP-2 on.** The [matrix](docs/receipts/rtx3090_v2_release_matrix_receipt.json) repeats code and prose in numbered `[Record NNNN]` blocks. In a separate [2C test](docs/receipts/rtx3090_v2_round2_part2_receipt.json), Q6_K read 4,096 tokens of mixed prose at **1,605.17 tok/s cold** and **1,591.32 warm**. The prompt cycles 12 paragraphs. Cold means the first prose pass on a running server. The 2.55 s measures prompt processing, a proxy for TTFT.
+
+I took the median of three runs after the needle check, with 128 tokens out and prompt caching off.
+
+| Capacity / input tokens | Prefill tok/s, v1 to v1.1 | Decode tok/s, v1 to v1.1 |
+| - | -: | -: |
+| 4K / 3,806 | 424.42 to 1,532.78 | 90.17 to 91.29 |
+| 16K / 16,128 | 392.06 to 1,638.45 | 72.42 to 79.39 (+9.6%) |
+| 32K / 32,512 | 412.51 to 1,625.37 | 67.63 to 79.33 (+17.3%) |
+
+I retried Q6_K at 32K with a smaller expert cache to stay under the 22.0 GiB PDH cap. The first run stopped before timing.
+
+### v1 benchmarks
 
 **Short prompt.** Each run generated 256 tokens for the same Python task, merging overlapping intervals. The final configuration reached **3.32x cold** and **3.55x warm** against stock's cold result.
 
@@ -61,24 +67,19 @@ I used one RTX 3090, a Ryzen 9 9950X3D2, 64 GB DDR5 and Windows 11. The base was
 
 ## Output checks
 
-All three cold runs matched the BF16 MTP-1 draft run token for token on the short prompt (SHA-256 prefix `a3c1796485c1b8a3`). Stock static offload produced a different sequence. The [CUDA tests](docs/receipts/rtx3090_day0_receipt.json) passed 19/19 GDP3 cases with fast math on and again with it off.
+[WikiText-2](docs/receipts/rtx3090_v2_dual_kld_receipt.json) mean KLD vs BF16-MXFP4 was **0.00211 for Q8_0** and **0.00475 for Q6_K** over 32 chunks of 512 tokens.
 
-I measured the change in next-token predictions on [WikiText-2](docs/receipts/rtx3090_wikitext2_kld_receipt.json) with `llama-perplexity --kl-divergence` over 32 chunks of 512 tokens. Against the official BF16-MXFP4 model, perplexity rose **0.17%**. Long-context task accuracy remains open.
-
-| Stock reference | Mean KLD | Perplexity, patched vs stock | Same top-1 | Log-PPL correlation |
-| --- | ---: | --- | ---: | ---: |
-| Same Q8_0-MXFP4 weights | 0.002110 | 5.7456 vs 5.7421 | 98.15% | 99.95% |
-| Official BF16-MXFP4 | 0.002111 | 5.7456 vs 5.7357 | 98.125% | 99.94% |
+Token SHA-256 hashes matched bit for bit in [2C selective prefill](docs/receipts/rtx3090_v2_round2_part2_receipt.json) (4/4) and [3A-4 target argmax](docs/receipts/rtx3090_v2_round3_receipt.json) (4/4). The matrix lacks output hashes for 11/12 configurations. **12/12 50%-depth needle substring checks passed.** The one saved excerpt included extra text.
 
 ## How the model fits
 
-The 49.72 GiB model has a Q8_0 trunk and 56 routed MXFP4 expert tensors. The expert weights take 44.6 GiB in pinned system RAM. Windows counts that allocation as shared memory. A 12,447 MiB cache holds frequently used experts on the GPU.
+The 49.72 GiB Q8_0 model keeps 44.6 GiB of MXFP4 experts in pinned system RAM. Windows counts it as shared memory. The launcher sizes the GPU expert cache to fit available memory.
 
-The router picks experts before the mixer finishes. A CUDA stream fetches missing weights over PCIe while the mixer and shared feed-forward network run. Prefetch raised decode from 62.95 to 69.64 tok/s at the same 85.24% cache hit rate with identical output. When the model rejects draft tokens, chonk.cpp rolls back the recurrent state in place.
+The router picks experts before the mixer finishes. A CUDA stream fetches missing weights over PCIe while the mixer and shared feed-forward network run. Prefetch raised decode from 62.95 to 69.64 tok/s at the same 85.24% cache hit rate in v1. When the model rejects draft tokens, chonk.cpp rolls back the recurrent state in place.
 
 ![Expert prefetch and WikiText-2 results](release_bundle/viral_kit/card2_kld_and_arch.png)
 
-### What slowed it down
+### What slowed v1 down
 
 - [CPU sharing](docs/receipts/rtx3090_arm_d_maxperf_receipt.json) at 0.15 and 0.25 cost 8.7 and 9.2 warm tok/s against 0.00 without drafting. Moving Q4_K_M draft experts to the CPU cost 6.0 cold tok/s.
 - The [32K draft head](docs/receipts/rtx3090_arm_e_plus_strike_receipt.json) dropped acceptance from 69.48% to 58.55%. MXFP4 reuse cost 1.5 warm tok/s.
@@ -86,7 +87,9 @@ The router picks experts before the mixer finishes. A CUDA stream fetches missin
 
 ## Patches
 
-Five standalone patches target `ggml-org/llama.cpp` `master` (submitted upstream one PR at a time per `llama.cpp`'s new-contributor policy), plus one stacked compact-rollback follow-up (`06`) and one held `vllm-project/vllm` SM12x follow-up (`07`, waiting on `#75326`). Fork-only tuning knobs (`LLAMA_MOE_CACHE_FILL_CTAS`, `LLAMA_MOE_CACHE_BORROW=0`, `LLAMA_DRAFT_GPU_ARGMAX`, `LLAMA_MOE_CACHE_STATS`) stay in `chonk.cpp`. See the [audit matrix](release_bundle/upstream_prs/UPSTREAM_PR_AUDIT.md).
+Apply the [full v1.1 patch](release_bundle/chonk-v1.1.patch) once to a clean llama.cpp checkout at `80ca635e13fe0baadbb82861e5937b0400ce7ba2` with `git apply /path/to/chonk-v1.1.patch`, then rebuild with CUDA. It includes v1, selective expert streaming, CUDA graph caching and greedy target argmax. The lab receipts use the name v2.
+
+The [upstream patches](release_bundle/upstream_prs/UPSTREAM_PR_AUDIT.md) below are separate submissions. Skip them when building v1.1.
 
 | Patch | Change | Status | Link |
 | --- | --- | --- | --- |
@@ -97,7 +100,3 @@ Five standalone patches target `ggml-org/llama.cpp` `master` (submitted upstream
 | [llama.cpp 05](release_bundle/upstream_prs/05_llamacpp_gdp3_native_op/PR_BODY.md) | Add rectangular `GATED_DELTA_PRODUCT` op and 24 MiB compact state | Patch ready (upstream 1-at-a-time) | [patch](release_bundle/upstream_prs/UPSTREAM_PR_AUDIT.md) |
 | [llama.cpp 06](release_bundle/upstream_prs/06_llamacpp_gdp3_compact_rollback/PR_BODY.md) | Add multi-slot snapshot retention for compact GDP3 rollback | Stacked on 05 | [patch](release_bundle/upstream_prs/06_llamacpp_gdp3_compact_rollback/PR_BODY.md) |
 | [vLLM 07](release_bundle/upstream_prs/07_vllm_sm120_sparse_mqa_and_residual_guard/PR_BODY.md) | Enable SM12x Triton sparse MQA and guard SM100-only MNNVL residual fusion | Hold on vLLM #75326 | [patch](release_bundle/upstream_prs/07_vllm_sm120_sparse_mqa_and_residual_guard/PR_BODY.md) |
-
-For v2 I plan to test double-buffered pp4096 prefill and run uncapped 32K/65K LiveCodeBench v6 and cyber evaluations.
-
-Star chonk.cpp to follow those runs. If you test a 3090, 4090 or 5090, share your prompt length, prefill rate and cold and warm decode speeds.

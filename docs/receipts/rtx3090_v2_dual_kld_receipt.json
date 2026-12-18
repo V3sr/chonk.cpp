@@ -1,0 +1,100 @@
+{
+  "schema": "chonk-v2-rtx3090-benchmark-v1",
+  "mode": "live",
+  "timestamp_utc": "2026-12-18T18:53:33.578761+00:00",
+  "selected_suites": [
+    "kld"
+  ],
+  "bin_dir": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\chonk_v2_build\\bin",
+  "model": "E:\\models\\nemochonk-nano\\q6k_trunk_mxfp4\\NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf",
+  "alt_model": null,
+  "vram_cap_model": null,
+  "draft": "E:\\models\\nemochonk-nano\\mtp_quant\\mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf",
+  "wave1_receipt": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\nemochonk-lab\\docs\\receipts\\rtx3090_v2_wave1_trunk_mtp_receipt.json",
+  "allow_missing_wave1": true,
+  "host_telemetry": {
+    "pre": {
+      "gpu_name": "NVIDIA GeForce RTX 3090",
+      "compute_capability": "8.6",
+      "vram_total_mib": 24576.0,
+      "vram_used_mib": 1943.0,
+      "vram_free_mib": 22384.0,
+      "temp_c": 64.0
+    },
+    "post": {
+      "gpu_name": "NVIDIA GeForce RTX 3090",
+      "compute_capability": "8.6",
+      "vram_total_mib": 24576.0,
+      "vram_used_mib": 1924.0,
+      "vram_free_mib": 22403.0,
+      "temp_c": 64.0
+    }
+  },
+  "suites": {
+    "kld": {
+      "model": "E:\\models\\nemochonk-nano\\q6k_trunk_mxfp4\\NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf",
+      "rc": 0,
+      "wall_ms": 93363.48,
+      "metrics": {
+        "ppl_q": 5.750732,
+        "ppl_q_stderr": 0.155133,
+        "ppl_base": 5.735655,
+        "ppl_base_stderr": 0.154414,
+        "log_ppl_corr_pct": 99.89,
+        "ppl_diff": 0.015077,
+        "ppl_diff_stderr": 0.007387,
+        "mean_kld": 0.00475,
+        "mean_kld_stderr": 0.00015,
+        "max_kld": 0.710911,
+        "p99_kld": 0.042522,
+        "median_kld": 0.002228,
+        "same_top1_pct": 96.875,
+        "same_top1_stderr_pct": 0.193
+      },
+      "max_mean_kld": 0.01,
+      "ok": true,
+      "log": "kld-wikitext2.log",
+      "log_sha256": "552baccdde13dcc903dd1e84540357e606fa8a48b6c1ab578c45f36ccc2d3dee",
+      "generated_base": {
+        "rc": 0,
+        "wall_ms": 244656.17,
+        "model": "E:\\models\\nemochonk-nano\\bf16-mxfp4\\NemoChonk-Nano-95B-A7B-Preview-BF16-MXFP4-00001-of-00002.gguf",
+        "bin_dir": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\phase6_3090_staged\\baseline_35028",
+        "kld_base_bytes": 4278320916,
+        "metrics": {
+          "ppl": 5.7375,
+          "ppl_stderr": 0.15459,
+          "chunks_evaluated": 32
+        },
+        "log": "kld-stock-bf16-base.log",
+        "log_sha256": "f9f42ebe83d1988d36eb2290070fa567a0e418f18b9ecf2aa46d86ae26e50e3b"
+      },
+      "alt": {
+        "model": "E:\\models\\nemochonk-nano\\q8_trunk_mxfp4\\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf",
+        "rc": 0,
+        "wall_ms": 95728.51,
+        "metrics": {
+          "ppl_q": 5.74559,
+          "ppl_q_stderr": 0.154721,
+          "ppl_base": 5.735655,
+          "ppl_base_stderr": 0.154414,
+          "log_ppl_corr_pct": 99.94,
+          "ppl_diff": 0.009935,
+          "ppl_diff_stderr": 0.005148,
+          "mean_kld": 0.002111,
+          "mean_kld_stderr": 7.4e-05,
+          "max_kld": 0.272998,
+          "p99_kld": 0.022674,
+          "median_kld": 0.00082,
+          "same_top1_pct": 98.125,
+          "same_top1_stderr_pct": 0.15
+        },
+        "max_mean_kld": 0.01,
+        "ok": true,
+        "log": "kld-wikitext2-alt.log",
+        "log_sha256": "c760e0376db2eb9369b1c1cd03a8ef5f6e1b143c3e97f5de691017381dae0dee"
+      }
+    }
+  },
+  "signature_sha256": "57ca76147cfb11e61b755a19c8297cc7f953bb5fdf276a55c773f6b03a436768"
+}

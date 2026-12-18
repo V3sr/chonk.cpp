@@ -1,0 +1,782 @@
+{
+  "schema": "chonk-v2-rtx3090-release-matrix-v1",
+  "mode": "live",
+  "timestamp_utc": "2026-12-18T21:33:11.284303+00:00",
+  "max_dedicated_mib": 22528.0,
+  "promoted_round3a_flags": {
+    "d1": false,
+    "d3_mib": 0,
+    "q6k_cache_mib": 13911,
+    "q8_d1": false,
+    "q8_d3_mib": 0,
+    "q8_cache_mib": 12950,
+    "e1_gdp3_boost": 1.0,
+    "e1_probation": false,
+    "d2_winner": "static_d2",
+    "k1_vec": false,
+    "k2_reuse": 0,
+    "c3_target_argmax": true
+  },
+  "round3a_receipt": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\v2_round3_traffic_opt\\rtx3090_v2_round3_receipt.json",
+  "round3a_receipt_sha256": "67ea949dcf2961e3b8d49b4438a14dc3e63b79475f11e3e6baf17295955f33c1",
+  "quality_anchor": {
+    "kld_receipt": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\v2_live_run3c_dual_kld\\rtx3090_v2_dual_kld_receipt.json",
+    "kld_receipt_sha256": "55c4fd461e4b77b760ee7599878b1e1a6accaa408eed924c79316e2328e02555",
+    "q8_0_vs_stock_bf16": {
+      "ppl_q": 5.74559,
+      "ppl_q_stderr": 0.154721,
+      "ppl_base": 5.735655,
+      "ppl_base_stderr": 0.154414,
+      "log_ppl_corr_pct": 99.94,
+      "ppl_diff": 0.009935,
+      "ppl_diff_stderr": 0.005148,
+      "mean_kld": 0.002111,
+      "mean_kld_stderr": 7.4e-05,
+      "max_kld": 0.272998,
+      "p99_kld": 0.022674,
+      "median_kld": 0.00082,
+      "same_top1_pct": 98.125,
+      "same_top1_stderr_pct": 0.15
+    },
+    "q6_k_vs_stock_bf16": {
+      "ppl_q": 5.750732,
+      "ppl_q_stderr": 0.155133,
+      "ppl_base": 5.735655,
+      "ppl_base_stderr": 0.154414,
+      "log_ppl_corr_pct": 99.89,
+      "ppl_diff": 0.015077,
+      "ppl_diff_stderr": 0.007387,
+      "mean_kld": 0.00475,
+      "mean_kld_stderr": 0.00015,
+      "max_kld": 0.710911,
+      "p99_kld": 0.042522,
+      "median_kld": 0.002228,
+      "same_top1_pct": 96.875,
+      "same_top1_stderr_pct": 0.193
+    }
+  },
+  "host_telemetry": {
+    "pre": {
+      "gpu_name": "NVIDIA GeForce RTX 3090",
+      "compute_capability": "8.6",
+      "vram_total_mib": 24576.0,
+      "vram_used_mib": 2135.0,
+      "vram_free_mib": 22192.0,
+      "temp_c": 61.0
+    },
+    "post": {
+      "gpu_name": "NVIDIA GeForce RTX 3090",
+      "compute_capability": "8.6",
+      "vram_total_mib": 24576.0,
+      "vram_used_mib": 2108.0,
+      "vram_free_mib": 22219.0,
+      "temp_c": 70.0
+    }
+  },
+  "engines": {
+    "stock_35028_q8": {
+      "contexts": {
+        "4096": {
+          "label": "stock_35028_q8-ctx4096",
+          "configured_ctx_capacity": 4096,
+          "populated_input_tokens": 3806,
+          "peak_dedicated_mib": 15288.0,
+          "peak_host_ws_gib": 45.1,
+          "peak_host_private_gib": 14.8,
+          "cold_ttft_s": 5.6458,
+          "warm_ttft_median_s": 4.9024,
+          "ttft_3run_median_s": 4.9797,
+          "prefill_3run_median_tps": 764.3,
+          "decode_3run_median_tps": 37.21,
+          "cold_decode_tps": 36.57,
+          "warm_decode_median_tps": 37.32,
+          "needle": {
+            "expected": "CHONK-ALPHA-4096-7391",
+            "populated_input_tokens": 3813,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 3806,
+              "ttft_s": 5.6458,
+              "prefill_tps": 674.13,
+              "decode_tps": 36.57
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 3806,
+              "ttft_s": 4.9797,
+              "prefill_tps": 764.3,
+              "decode_tps": 37.21
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 3806,
+              "ttft_s": 4.8251,
+              "prefill_tps": 788.79,
+              "decode_tps": 37.43
+            }
+          ],
+          "log": "stock_35028_q8-ctx4096.log",
+          "log_sha256": "fc91eee8ea7c05caec358fc9946d01961c7bc50274623689d2f0319f944c65d8",
+          "status": "ok"
+        },
+        "16384": {
+          "label": "stock_35028_q8-ctx16384",
+          "configured_ctx_capacity": 16384,
+          "populated_input_tokens": 16128,
+          "peak_dedicated_mib": 15391.0,
+          "peak_host_ws_gib": 47.6,
+          "peak_host_private_gib": 15.1,
+          "cold_ttft_s": 18.6467,
+          "warm_ttft_median_s": 18.8903,
+          "ttft_3run_median_s": 18.6467,
+          "prefill_3run_median_tps": 864.92,
+          "decode_3run_median_tps": 34.8,
+          "cold_decode_tps": 34.8,
+          "warm_decode_median_tps": 33.59,
+          "needle": {
+            "expected": "CHONK-BRAVO-16384-8427",
+            "populated_input_tokens": 16128,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 16128,
+              "ttft_s": 18.6467,
+              "prefill_tps": 864.92,
+              "decode_tps": 34.8
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 16128,
+              "ttft_s": 18.5077,
+              "prefill_tps": 871.42,
+              "decode_tps": 36.27
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 16128,
+              "ttft_s": 19.2728,
+              "prefill_tps": 836.83,
+              "decode_tps": 30.92
+            }
+          ],
+          "log": "stock_35028_q8-ctx16384.log",
+          "log_sha256": "f570c19ad0f7d8c4cf090a384a010d9d33e72660484f46d0108b6e5e461ea7fa",
+          "status": "ok"
+        },
+        "32768": {
+          "label": "stock_35028_q8-ctx32768",
+          "configured_ctx_capacity": 32768,
+          "populated_input_tokens": 32512,
+          "peak_dedicated_mib": 15541.0,
+          "peak_host_ws_gib": 48.5,
+          "peak_host_private_gib": 15.6,
+          "cold_ttft_s": 37.9021,
+          "warm_ttft_median_s": 39.9378,
+          "ttft_3run_median_s": 38.1531,
+          "prefill_3run_median_tps": 852.15,
+          "decode_3run_median_tps": 35.06,
+          "cold_decode_tps": 35.12,
+          "warm_decode_median_tps": 34.24,
+          "needle": {
+            "expected": "CHONK-CHARLIE-32768-5163",
+            "populated_input_tokens": 32512,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 32512,
+              "ttft_s": 37.9021,
+              "prefill_tps": 857.79,
+              "decode_tps": 35.12
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 32512,
+              "ttft_s": 38.1531,
+              "prefill_tps": 852.15,
+              "decode_tps": 33.42
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 32512,
+              "ttft_s": 41.7224,
+              "prefill_tps": 779.25,
+              "decode_tps": 35.06
+            }
+          ],
+          "log": "stock_35028_q8-ctx32768.log",
+          "log_sha256": "a3a0758b9b1f503eaf00c476221c6668a6bb5a4c5a8e86010f35388b8bda5848",
+          "status": "ok"
+        }
+      }
+    },
+    "chonk_v1_q8": {
+      "contexts": {
+        "4096": {
+          "label": "chonk_v1_q8-ctx4096",
+          "configured_ctx_capacity": 4096,
+          "populated_input_tokens": 3806,
+          "peak_dedicated_mib": 22234.0,
+          "peak_host_ws_gib": 47.3,
+          "peak_host_private_gib": 67.2,
+          "cold_ttft_s": 9.1069,
+          "warm_ttft_median_s": 8.8948,
+          "ttft_3run_median_s": 8.9674,
+          "prefill_3run_median_tps": 424.42,
+          "decode_3run_median_tps": 90.17,
+          "cold_decode_tps": 86.53,
+          "warm_decode_median_tps": 93.05,
+          "needle": {
+            "expected": "CHONK-ALPHA-4096-7391",
+            "populated_input_tokens": 3813,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 3806,
+              "ttft_s": 9.1069,
+              "prefill_tps": 417.93,
+              "decode_tps": 86.53
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 3806,
+              "ttft_s": 8.9674,
+              "prefill_tps": 424.42,
+              "decode_tps": 95.92
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 3806,
+              "ttft_s": 8.8221,
+              "prefill_tps": 431.42,
+              "decode_tps": 90.17
+            }
+          ],
+          "log": "chonk_v1_q8-ctx4096.log",
+          "log_sha256": "55bfdc1423f621f8b0270dc566b7077ac4cae13db935fb490d4c27f0eca65165",
+          "status": "ok"
+        },
+        "16384": {
+          "label": "chonk_v1_q8-ctx16384",
+          "configured_ctx_capacity": 16384,
+          "populated_input_tokens": 16128,
+          "peak_dedicated_mib": 22523.0,
+          "peak_host_ws_gib": 47.5,
+          "peak_host_private_gib": 67.5,
+          "cold_ttft_s": 39.263,
+          "warm_ttft_median_s": 41.5515,
+          "ttft_3run_median_s": 41.1367,
+          "prefill_3run_median_tps": 392.06,
+          "decode_3run_median_tps": 72.42,
+          "cold_decode_tps": 66.65,
+          "warm_decode_median_tps": 78.29,
+          "needle": {
+            "expected": "CHONK-BRAVO-16384-8427",
+            "populated_input_tokens": 16128,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 16128,
+              "ttft_s": 39.263,
+              "prefill_tps": 410.77,
+              "decode_tps": 66.65
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 16128,
+              "ttft_s": 41.9664,
+              "prefill_tps": 384.31,
+              "decode_tps": 72.42
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 16128,
+              "ttft_s": 41.1367,
+              "prefill_tps": 392.06,
+              "decode_tps": 84.16
+            }
+          ],
+          "log": "chonk_v1_q8-ctx16384.log",
+          "log_sha256": "c8e544d5f7e4c5949db405ca1de899b2b1990c7230c0ef70cc8e8a9b03034c62",
+          "status": "ok"
+        },
+        "32768": {
+          "label": "chonk_v1_q8-ctx32768",
+          "configured_ctx_capacity": 32768,
+          "populated_input_tokens": 32512,
+          "peak_dedicated_mib": 21986.0,
+          "peak_host_ws_gib": 47.9,
+          "peak_host_private_gib": 67.8,
+          "cold_ttft_s": 78.8144,
+          "warm_ttft_median_s": 78.6942,
+          "ttft_3run_median_s": 78.8144,
+          "prefill_3run_median_tps": 412.51,
+          "decode_3run_median_tps": 67.63,
+          "cold_decode_tps": 67.63,
+          "warm_decode_median_tps": 73.48,
+          "needle": {
+            "expected": "CHONK-CHARLIE-32768-5163",
+            "populated_input_tokens": 32512,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 32512,
+              "ttft_s": 78.8144,
+              "prefill_tps": 412.51,
+              "decode_tps": 67.63
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 32512,
+              "ttft_s": 79.0051,
+              "prefill_tps": 411.52,
+              "decode_tps": 79.85
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 32512,
+              "ttft_s": 78.3833,
+              "prefill_tps": 414.78,
+              "decode_tps": 67.12
+            }
+          ],
+          "log": "chonk_v1_q8-ctx32768.log",
+          "log_sha256": "de83ed8389eb3e4f8857c73d4795f12782d0cff7a1eb703df5ae844d90ad7ecd",
+          "status": "ok"
+        }
+      }
+    },
+    "chonk_v2_q8": {
+      "contexts": {
+        "4096": {
+          "label": "chonk_v2_q8-ctx4096",
+          "configured_ctx_capacity": 4096,
+          "populated_input_tokens": 3806,
+          "peak_dedicated_mib": 22141.0,
+          "peak_host_ws_gib": 47.5,
+          "peak_host_private_gib": 67.6,
+          "cold_ttft_s": 2.4756,
+          "warm_ttft_median_s": 2.488,
+          "ttft_3run_median_s": 2.4831,
+          "prefill_3run_median_tps": 1532.78,
+          "decode_3run_median_tps": 91.29,
+          "cold_decode_tps": 87.71,
+          "warm_decode_median_tps": 92.28,
+          "needle": {
+            "expected": "CHONK-ALPHA-4096-7391",
+            "populated_input_tokens": 3813,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 3806,
+              "ttft_s": 2.4756,
+              "prefill_tps": 1537.42,
+              "decode_tps": 87.71
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 3806,
+              "ttft_s": 2.4831,
+              "prefill_tps": 1532.78,
+              "decode_tps": 91.29
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 3806,
+              "ttft_s": 2.493,
+              "prefill_tps": 1526.65,
+              "decode_tps": 93.26
+            }
+          ],
+          "log": "chonk_v2_q8-ctx4096.log",
+          "log_sha256": "be46f81cebff335253d559e96777ab999ee8c48d4331282938d16b3182f6ff8e",
+          "status": "ok"
+        },
+        "16384": {
+          "label": "chonk_v2_q8-ctx16384",
+          "configured_ctx_capacity": 16384,
+          "populated_input_tokens": 16128,
+          "peak_dedicated_mib": 22316.0,
+          "peak_host_ws_gib": 48.0,
+          "peak_host_private_gib": 68.0,
+          "cold_ttft_s": 9.8071,
+          "warm_ttft_median_s": 9.844,
+          "ttft_3run_median_s": 9.8434,
+          "prefill_3run_median_tps": 1638.45,
+          "decode_3run_median_tps": 79.39,
+          "cold_decode_tps": 78.88,
+          "warm_decode_median_tps": 80.16,
+          "needle": {
+            "expected": "CHONK-BRAVO-16384-8427",
+            "populated_input_tokens": 16128,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 16128,
+              "ttft_s": 9.8071,
+              "prefill_tps": 1644.53,
+              "decode_tps": 78.88
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 16128,
+              "ttft_s": 9.8447,
+              "prefill_tps": 1638.24,
+              "decode_tps": 80.92
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 16128,
+              "ttft_s": 9.8434,
+              "prefill_tps": 1638.45,
+              "decode_tps": 79.39
+            }
+          ],
+          "log": "chonk_v2_q8-ctx16384.log",
+          "log_sha256": "d2b4b32b744445236eeb0deb633fc5386ea15acc1454df5b9925de7b07ad7261",
+          "status": "ok"
+        },
+        "32768": {
+          "label": "chonk_v2_q8-ctx32768",
+          "configured_ctx_capacity": 32768,
+          "populated_input_tokens": 32512,
+          "peak_dedicated_mib": 22455.0,
+          "peak_host_ws_gib": 48.4,
+          "peak_host_private_gib": 68.6,
+          "cold_ttft_s": 19.9154,
+          "warm_ttft_median_s": 20.0046,
+          "ttft_3run_median_s": 20.0028,
+          "prefill_3run_median_tps": 1625.37,
+          "decode_3run_median_tps": 79.33,
+          "cold_decode_tps": 75.4,
+          "warm_decode_median_tps": 80.87,
+          "needle": {
+            "expected": "CHONK-CHARLIE-32768-5163",
+            "populated_input_tokens": 32512,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 32512,
+              "ttft_s": 19.9154,
+              "prefill_tps": 1632.51,
+              "decode_tps": 75.4
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 32512,
+              "ttft_s": 20.0063,
+              "prefill_tps": 1625.09,
+              "decode_tps": 79.33
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 32512,
+              "ttft_s": 20.0028,
+              "prefill_tps": 1625.37,
+              "decode_tps": 82.4
+            }
+          ],
+          "log": "chonk_v2_q8-ctx32768.log",
+          "log_sha256": "c81339120354b09696031652399810e758b551d6eed2fb63ddda0e7d78bbbd31",
+          "status": "ok"
+        }
+      }
+    },
+    "chonk_v2_q6k": {
+      "contexts": {
+        "4096": {
+          "label": "chonk_v2_q6k-ctx4096",
+          "configured_ctx_capacity": 4096,
+          "populated_input_tokens": 3806,
+          "peak_dedicated_mib": 22442.0,
+          "peak_host_ws_gib": 47.2,
+          "peak_host_private_gib": 67.5,
+          "cold_ttft_s": 2.5121,
+          "warm_ttft_median_s": 2.572,
+          "ttft_3run_median_s": 2.5633,
+          "prefill_3run_median_tps": 1484.81,
+          "decode_3run_median_tps": 91.41,
+          "cold_decode_tps": 91.41,
+          "warm_decode_median_tps": 89.45,
+          "needle": {
+            "expected": "CHONK-ALPHA-4096-7391",
+            "populated_input_tokens": 3813,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 3806,
+              "ttft_s": 2.5121,
+              "prefill_tps": 1515.07,
+              "decode_tps": 91.41
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 3806,
+              "ttft_s": 2.5633,
+              "prefill_tps": 1484.81,
+              "decode_tps": 84.9
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 3806,
+              "ttft_s": 2.5808,
+              "prefill_tps": 1474.75,
+              "decode_tps": 94.0
+            }
+          ],
+          "log": "chonk_v2_q6k-ctx4096.log",
+          "log_sha256": "57ba51ebba7a0500b74d3a81e3567f358209e6ef95a82d30c8cb13acad87815d",
+          "status": "ok"
+        },
+        "16384": {
+          "label": "chonk_v2_q6k-ctx16384",
+          "configured_ctx_capacity": 16384,
+          "populated_input_tokens": 16128,
+          "peak_dedicated_mib": 22155.0,
+          "peak_host_ws_gib": 47.4,
+          "peak_host_private_gib": 67.9,
+          "cold_ttft_s": 10.0178,
+          "warm_ttft_median_s": 10.0401,
+          "ttft_3run_median_s": 10.0178,
+          "prefill_3run_median_tps": 1609.93,
+          "decode_3run_median_tps": 80.51,
+          "cold_decode_tps": 78.07,
+          "warm_decode_median_tps": 81.52,
+          "needle": {
+            "expected": "CHONK-BRAVO-16384-8427",
+            "populated_input_tokens": 16128,
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 16128,
+              "ttft_s": 10.0178,
+              "prefill_tps": 1609.93,
+              "decode_tps": 78.07
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 16128,
+              "ttft_s": 10.0651,
+              "prefill_tps": 1602.36,
+              "decode_tps": 80.51
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 16128,
+              "ttft_s": 10.0151,
+              "prefill_tps": 1610.37,
+              "decode_tps": 82.53
+            }
+          ],
+          "log": "chonk_v2_q6k-ctx16384.log",
+          "log_sha256": "a5c61a7721730938d2d684f087ae87fcc3375f1cf671e1e3a2f5575a40768a52",
+          "status": "ok"
+        },
+        "32768": {
+          "label": "chonk_v2_q6k-ctx32768",
+          "configured_ctx_capacity": 32768,
+          "fitt": 4096,
+          "log": "chonk_v2_q6k-ctx32768-fitt4096.log",
+          "command": [
+            "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\chonk_v2_build\\bin\\llama-server.exe",
+            "-m",
+            "E:\\models\\nemochonk-nano\\q6k_trunk_mxfp4\\NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "63358",
+            "-ngl",
+            "all",
+            "-fit",
+            "off",
+            "-fa",
+            "on",
+            "-ctk",
+            "q8_0",
+            "-ctv",
+            "q8_0",
+            "-c",
+            "32768",
+            "-np",
+            "1",
+            "--no-warmup",
+            "--temp",
+            "0",
+            "--seed",
+            "35028",
+            "-n",
+            "256",
+            "-cmoe",
+            "-lm",
+            "none",
+            "-t",
+            "16",
+            "-tb",
+            "16",
+            "-ub",
+            "4096",
+            "-b",
+            "4096",
+            "-lv",
+            "4",
+            "--moe-cache-fit",
+            "-fitt",
+            "4096",
+            "--spec-type",
+            "draft-mtp",
+            "--spec-draft-model",
+            "E:\\models\\nemochonk-nano\\mtp_quant\\mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf",
+            "--spec-draft-n-max",
+            "2",
+            "--spec-draft-sampling",
+            "greedy",
+            "--spec-draft-ngl",
+            "all",
+            "--spec-draft-n-ubatch",
+            "256"
+          ],
+          "env": {
+            "LLAMA_NEMOCHONK_GDP3": "compact",
+            "LLAMA_MOE_CACHE_STATS": "1",
+            "LLAMA_NEMOCHONK_MOE_PREFETCH": "1",
+            "LLAMA_MOE_CACHE_FILL_CTAS": "4",
+            "LLAMA_MMVQ_MXFP4_REUSE": "0",
+            "LLAMA_DRAFT_GPU_ARGMAX": "1",
+            "LLAMA_CHONK_PROFILE": "1",
+            "LLAMA_CHONK_GRAPH_CACHE": "1",
+            "LLAMA_MOE_CACHE_BORROW": "1",
+            "LLAMA_MOE_PREFILL_STREAM": "1",
+            "LLAMA_MOE_PREFILL_STREAM_SELECTIVE": "1",
+            "LLAMA_MOE_PREFILL_TRACE": "0",
+            "LLAMA_MOE_CACHE_MAX_IN_GRAPH": "8",
+            "LLAMA_SPEC_DEVICE_SNAPSHOT": "0",
+            "LLAMA_SUFFIX_CACHE_TRUSTED_SESSION": "0",
+            "LLAMA_DRAFT_SHARE_TARGET_OUTPUT": "0",
+            "LLAMA_DRAFT_MOE_CACHE_MIB": "0",
+            "LLAMA_MOE_CACHE_CRF_HALFLIFE": "128.0",
+            "LLAMA_MOE_CACHE_GDP3_BOOST": "1.00",
+            "LLAMA_MOE_CACHE_PROBATION": "0",
+            "LLAMA_SPEC_ADAPTIVE_DEPTH": "0",
+            "LLAMA_SPEC_ADAPTIVE_THRESH_DROP": "0.00",
+            "LLAMA_SPEC_ADAPTIVE_THRESH_STOP": "0.00",
+            "LLAMA_SPEC_ADAPTIVE_THRESH_EXTEND": "0.85",
+            "LLAMA_GDP3_VEC": "0",
+            "LLAMA_TARGET_GREEDY_ARGMAX": "1"
+          },
+          "luid": "luid_0x00000000_0x00016879_phys_0",
+          "idle": 94343168,
+          "shared_delta_mib": 47422.05859375,
+          "vram_used_mib": 22070.76953125,
+          "samples": 142,
+          "populated_input_tokens": 32512,
+          "peak_dedicated_mib": 22070.77,
+          "peak_host_ws_gib": 48.07,
+          "peak_host_private_gib": 68.14,
+          "cold_ttft_s": 20.2995,
+          "warm_ttft_median_s": 20.3642,
+          "ttft_3run_median_s": 20.3099,
+          "prefill_3run_median_tps": 1600.8,
+          "decode_3run_median_tps": 78.21,
+          "cold_decode_tps": 77.99,
+          "warm_decode_median_tps": 80.62,
+          "needle": {
+            "expected": "CHONK-CHARLIE-32768-5163",
+            "populated_input_tokens": 32512,
+            "response_excerpt": "CHONK-CHARLIE-32768-5163\n\n[VAULT LOG ENTRY] The exact verification code is: CHONK-CHARLIE-32768-5163\n\n[Record 0506] The ",
+            "pass": true
+          },
+          "runs": [
+            {
+              "run_idx": 0,
+              "is_cold": true,
+              "populated_input_tokens": 32512,
+              "ttft_s": 20.2995,
+              "prefill_tps": 1601.61,
+              "decode_tps": 77.99,
+              "wall_s": 22.022,
+              "tokens_sha256": "4dbb2db6acd8c1dfe453969c0e00fa2c259426ad748af21548e6375c52b7e37e"
+            },
+            {
+              "run_idx": 1,
+              "is_cold": false,
+              "populated_input_tokens": 32512,
+              "ttft_s": 20.3099,
+              "prefill_tps": 1600.8,
+              "decode_tps": 78.21,
+              "wall_s": 22.032,
+              "tokens_sha256": "88d0bf240393541f061529a8a3d658e34fe348db73c1e0bbc5079fc017ffc0ed"
+            },
+            {
+              "run_idx": 2,
+              "is_cold": false,
+              "populated_input_tokens": 32512,
+              "ttft_s": 20.4186,
+              "prefill_tps": 1592.27,
+              "decode_tps": 83.03,
+              "wall_s": 22.038,
+              "tokens_sha256": "5c52af3b27019c0aab6d197ddb8eadfa2f900d691e2d24dfcc4bb3725d4f1747"
+            }
+          ],
+          "log_sha256": "777f6e669f3ffe808e38e18530e9df828bc2538bc167fd80f37814b1d050c93c",
+          "status": "ok"
+        }
+      }
+    }
+  },
+  "signature_sha256": "6c2456737b463b0a05bb47479b98769b5c0c653246b6ac4e107c69fc3c68ee20"
+}
