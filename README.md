@@ -14,7 +14,7 @@ The native MXFP4 experts stay in system RAM. The test PC had 64 GB of RAM and us
 
 ## Windows quickstart
 
-You need a [patched llama.cpp build](#patches), the Q8_0-MXFP4 target and the smaller 1.80 GiB draft GGUF ([Hugging Face](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF)). The launcher starts a local server. It assumes you already have the binaries and weights.
+You need a [patched llama.cpp build](#patches), both the 49.72 GiB Q8_0-MXFP4 target and 1.80 GiB MTP-2 draft GGUF (both hosted on [Hugging Face](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF)). The launcher starts a local server. It assumes you already have the binaries and weights.
 
 From the repo root, set `$root` to your weights directory and `$bin` to the folder containing the patched `llama-server.exe`.
 
