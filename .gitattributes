@@ -1,3 +1,5 @@
 # Keep the original bytes for the matrix file hashes and Unix patch tools.
 docs/receipts/rtx3090_v2_*.json -text whitespace=cr-at-eol
 release_bundle/chonk-v1.1.patch text eol=lf
+patches/*.patch text eol=lf
+*.sh text eol=lf

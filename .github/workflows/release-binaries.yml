@@ -1,0 +1,471 @@
+name: Release Prebuilt Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      apply_v2_broadening:
+        description: "Apply v2 broadening patch on top of chonk-v1.1.patch (true for v2.0+, false for v1.1 hotfix)"
+        required: false
+        type: boolean
+        default: true
+      release_tag:
+        description: "Optional tag name for workflow_dispatch release upload (defaults to github.ref_name if tag, else v2.0.0-rc1)"
+        required: false
+        type: string
+        default: ""
+      draft_release:
+        description: "Publish GitHub Release as draft"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  LLAMA_CPP_BASE_SHA: "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
+  CUDA_VERSION: "12.8.0"
+  CUDA_ARCHS: "75;86;89;120a-real"
+
+jobs:
+  resolve-config:
+    name: Resolve Release Config
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.cfg.outputs.version }}
+      apply_v2: ${{ steps.cfg.outputs.apply_v2 }}
+      draft: ${{ steps.cfg.outputs.draft }}
+    steps:
+      - name: Checkout chonk.cpp
+        uses: actions/checkout@v4
+
+      - name: Set up Python and run CPU-only preflight tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run CPU-only test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet pytest pyyaml
+          python -m pytest tests/ -v
+
+      - name: Determine release version and patch mode
+        id: cfg
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            if [[ -n "${{ inputs.release_tag }}" ]]; then
+              VERSION="${{ inputs.release_tag }}"
+            elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              VERSION="${GITHUB_REF_NAME}"
+            else
+              VERSION="v2.0.0-rc1"
+            fi
+            APPLY_V2="${{ inputs.apply_v2_broadening }}"
+            DRAFT="${{ inputs.draft_release }}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+            if [[ "${VERSION}" == v1.* ]]; then
+              APPLY_V2="false"
+            else
+              APPLY_V2="true"
+            fi
+            DRAFT="false"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "apply_v2=${APPLY_V2}" >> "${GITHUB_OUTPUT}"
+          echo "draft=${DRAFT}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: resolve-config
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64-cuda
+            os: ubuntu-24.04
+            platform: linux
+            backend: cuda
+            archive_ext: tar.gz
+          - target: windows-x64-cuda
+            os: windows-2022
+            platform: windows
+            backend: cuda
+            archive_ext: zip
+          - target: linux-x64-vulkan
+            os: ubuntu-24.04
+            platform: linux
+            backend: vulkan
+            archive_ext: tar.gz
+          - target: windows-x64-vulkan
+            os: windows-2022
+            platform: windows
+            backend: vulkan
+            archive_ext: zip
+
+    steps:
+      - name: Checkout chonk.cpp
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Free disk space on Ubuntu CUDA runner
+        if: matrix.target == 'linux-x64-cuda'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Cache ccache (Linux)
+        if: matrix.platform == 'linux'
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ needs.resolve-config.outputs.apply_v2 }}-${{ hashFiles('release_bundle/chonk-v1.1.patch', 'patches/chonk-v2-broadening.patch') }}
+          restore-keys: |
+            ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-
+
+      - name: Cache sccache (Windows)
+        if: matrix.platform == 'windows'
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/Mozilla/sccache
+          key: sccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ needs.resolve-config.outputs.apply_v2 }}-${{ hashFiles('release_bundle/chonk-v1.1.patch', 'patches/chonk-v2-broadening.patch') }}
+          restore-keys: |
+            sccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-
+
+      - name: Install build tools (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build ccache patchelf
+
+      - name: Install CUDA 12.8 Toolkit (Linux)
+        if: matrix.target == 'linux-x64-cuda'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          rm -f cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            cuda-nvcc-12-8 \
+            cuda-cudart-dev-12-8 \
+            libcublas-dev-12-8 \
+            cuda-cccl-12-8 \
+            cuda-nvml-dev-12-8
+          echo "/usr/local/cuda-12.8/bin" >> "${GITHUB_PATH}"
+          echo "CUDA_PATH=/usr/local/cuda-12.8" >> "${GITHUB_ENV}"
+          echo "CUDAToolkit_ROOT=/usr/local/cuda-12.8" >> "${GITHUB_ENV}"
+
+      - name: Cache CUDA 12.8 Toolkit (Windows)
+        if: matrix.target == 'windows-x64-cuda'
+        id: cuda-win-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8
+          key: win-cuda-12.8.0-minimal-v1
+
+      - name: Install CUDA 12.8 Toolkit (Windows)
+        if: matrix.target == 'windows-x64-cuda'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
+          if (-not (Test-Path (Join-Path $cudaRoot "bin\nvcc.exe"))) {
+            $installer = "$env:TEMP\cuda_12.8.0_network.exe"
+            $url = "https://developer.download.nvidia.com/compute/cuda/12.8.0/network_installers/cuda_12.8.0_windows_network.exe"
+            Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+            $proc = Start-Process -FilePath $installer -ArgumentList "-s", "nvcc_12.8", "cudart_12.8", "cublas_12.8", "cublas_dev_12.8" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+              throw "CUDA 12.8 installer exited with code $($proc.ExitCode)"
+            }
+            Remove-Item $installer -Force -ErrorAction SilentlyContinue
+          }
+          "$cudaRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CUDA_PATH=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CUDAToolkit_ROOT=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Setup sccache (Windows)
+        if: matrix.platform == 'windows'
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Setup Vulkan SDK
+        if: matrix.backend == 'vulkan'
+        uses: humbletim/setup-vulkan-sdk@v1.2.1
+        with:
+          vulkan-query-version: latest
+          vulkan-components: Vulkan-Headers,Vulkan-Loader,glslc
+          vulkan-use-cache: true
+
+      - name: Checkout pinned llama.cpp base and verify SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf llama_src
+          git init llama_src
+          git -C llama_src remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama_src fetch --depth 1 origin "${LLAMA_CPP_BASE_SHA}"
+          git -C llama_src checkout --detach FETCH_HEAD
+          ACTUAL_SHA="$(git -C llama_src rev-parse HEAD)"
+          echo "Pinned llama.cpp SHA: ${ACTUAL_SHA}"
+          if [[ "${ACTUAL_SHA}" != "${LLAMA_CPP_BASE_SHA}" ]]; then
+            echo "ERROR: Expected ${LLAMA_CPP_BASE_SHA}, got ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+
+      - name: Verify and apply chonk patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C llama_src config core.longpaths true
+          echo "Checking release_bundle/chonk-v1.1.patch..."
+          git -C llama_src apply --whitespace=nowarn --check "${GITHUB_WORKSPACE}/release_bundle/chonk-v1.1.patch"
+          git -C llama_src apply --whitespace=nowarn "${GITHUB_WORKSPACE}/release_bundle/chonk-v1.1.patch"
+          if [[ "${{ needs.resolve-config.outputs.apply_v2 }}" == "true" ]]; then
+            echo "Checking patches/chonk-v2-broadening.patch..."
+            git -C llama_src apply --whitespace=error --check "${GITHUB_WORKSPACE}/patches/chonk-v2-broadening.patch"
+            git -C llama_src apply --whitespace=error "${GITHUB_WORKSPACE}/patches/chonk-v2-broadening.patch"
+          else
+            echo "Skipping v2 broadening patch (v1.1 hotfix mode)."
+          fi
+
+      - name: Configure and build (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CMAKE_FLAGS=(
+            -S llama_src
+            -B build
+            -G Ninja
+            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
+            -DCMAKE_INSTALL_RPATH='$ORIGIN'
+            -DLLAMA_CURL=OFF
+            -DLLAMA_BUILD_TESTS=OFF
+          )
+          if [[ "${{ matrix.backend }}" == "cuda" ]]; then
+            CMAKE_FLAGS+=(
+              -DGGML_CUDA=ON
+              -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}"
+              -DGGML_CUDA_FA_ALL_QUANTS=ON
+              -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+            )
+          else
+            CMAKE_FLAGS+=(
+              -DGGML_CUDA=OFF
+              -DGGML_VULKAN=ON
+            )
+          fi
+          cmake "${CMAKE_FLAGS[@]}"
+          cmake --build build --target llama-server llama-cli llama-perplexity -j "$(nproc)"
+          ccache --show-stats || true
+
+      - name: Configure and build (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cmakeFlags = @(
+            "-S", "llama_src",
+            "-B", "build",
+            "-G", "Visual Studio 17 2022",
+            "-A", "x64",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DLLAMA_CURL=OFF",
+            "-DLLAMA_BUILD_TESTS=OFF"
+          )
+          if ("${{ matrix.backend }}" -eq "cuda") {
+            $cmakeFlags += @(
+              "-DGGML_CUDA=ON",
+              "-DCMAKE_CUDA_ARCHITECTURES=$env:CUDA_ARCHS",
+              "-DGGML_CUDA_FA_ALL_QUANTS=ON",
+              "-T", "cuda=$env:CUDA_PATH"
+            )
+          } else {
+            $cmakeFlags += @(
+              "-DGGML_CUDA=OFF",
+              "-DGGML_VULKAN=ON"
+            )
+          }
+          cmake @cmakeFlags
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build build --config Release --target llama-server llama-cli llama-perplexity --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+
+      - name: Stage and package bundle (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.resolve-config.outputs.version }}"
+          BUNDLE_NAME="chonk-${VERSION}-${{ matrix.target }}"
+          STAGE="dist/${BUNDLE_NAME}"
+          mkdir -p "${STAGE}/bin" "${STAGE}/scripts" "dist"
+
+          for bin in llama-server llama-cli llama-perplexity; do
+            cp -L "build/bin/${bin}" "${STAGE}/bin/${bin}"
+            chmod +x "${STAGE}/bin/${bin}"
+          done
+
+          # Bundle ggml/llama/mtmd shared libraries next to binaries ($ORIGIN RPATH)
+          find build -maxdepth 4 \( -type f -o -type l \) -name "lib*.so*" -exec cp -Ln {} "${STAGE}/bin/" \;
+          if [[ "${{ matrix.backend }}" == "cuda" ]]; then
+            for libpat in "libcudart.so*" "libcublas.so*" "libcublasLt.so*"; do
+              find /usr/local/cuda-12.8/targets/x86_64-linux/lib -maxdepth 1 \( -type f -o -type l \) -name "${libpat}" -exec cp -Ln {} "${STAGE}/bin/" \; || true
+            done
+          fi
+
+          cp chonk_launch.py "${STAGE}/chonk_launch.py"
+          cp scripts/run_chonk.sh "${STAGE}/scripts/run_chonk.sh"
+          chmod +x "${STAGE}/scripts/run_chonk.sh"
+
+          if [[ "${{ matrix.backend }}" == "vulkan" ]]; then
+            cat > "${STAGE}/scripts/run_chonk_vulkan.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+          export LLAMA_NEMOCHONK_GDP3=0
+          exec "${SCRIPT_DIR}/run_chonk.sh" --backend vulkan "$@"
+          EOF
+            chmod +x "${STAGE}/scripts/run_chonk_vulkan.sh"
+          fi
+
+          cat > "${STAGE}/BUNDLE_INFO.txt" <<EOF
+          chonk.cpp prebuilt release
+          version=${VERSION}
+          target=${{ matrix.target }}
+          backend=${{ matrix.backend }}
+          llama_cpp_base=${LLAMA_CPP_BASE_SHA}
+          apply_v2_broadening=${{ needs.resolve-config.outputs.apply_v2 }}
+          cuda_archs=${CUDA_ARCHS}
+          EOF
+
+          tar --sort=name --owner=0 --group=0 --numeric-owner -C dist -czf "dist/${BUNDLE_NAME}.tar.gz" "${BUNDLE_NAME}"
+          rm -rf "${STAGE}"
+          ls -lh "dist/${BUNDLE_NAME}.tar.gz"
+
+      - name: Stage and package bundle (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ needs.resolve-config.outputs.version }}"
+          $bundleName = "chonk-$version-${{ matrix.target }}"
+          $stage = Join-Path "dist" $bundleName
+          $binStage = Join-Path $stage "bin"
+          $scriptsStage = Join-Path $stage "scripts"
+          New-Item -ItemType Directory -Force -Path $binStage, $scriptsStage, "dist" | Out-Null
+
+          foreach ($exe in @("llama-server.exe", "llama-cli.exe", "llama-perplexity.exe")) {
+            $srcExe = Join-Path "build\bin\Release" $exe
+            if (-not (Test-Path $srcExe)) { throw "Missing built binary: $srcExe" }
+            Copy-Item $srcExe $binStage -Force
+          }
+          Get-ChildItem -Path "build\bin\Release" -Filter "*.dll" | Copy-Item -Destination $binStage -Force
+
+          if ("${{ matrix.backend }}" -eq "cuda") {
+            $cudaBin = Join-Path $env:CUDA_PATH "bin"
+            foreach ($pat in @("cudart64_12*.dll", "cublas64_12*.dll", "cublasLt64_12*.dll")) {
+              Get-ChildItem -Path $cudaBin -Filter $pat -ErrorAction SilentlyContinue | Copy-Item -Destination $binStage -Force
+            }
+            Copy-Item "release_bundle\run_nemochonk_3090_108tps.ps1" (Join-Path $scriptsStage "run_nemochonk_3090_108tps.ps1") -Force
+          } else {
+            $vulkanPreset = @'
+          param(
+              [Parameter(Mandatory = $true)][string]$ModelPath,
+              [string]$DraftPath = "",
+              [int]$Port = 8080
+          )
+          $ErrorActionPreference = "Stop"
+          $root = Split-Path -Parent $PSScriptRoot
+          $env:LLAMA_NEMOCHONK_GDP3 = "0"
+          $argsList = @(
+              (Join-Path $root "chonk_launch.py"),
+              "--bin-dir", (Join-Path $root "bin"),
+              "--backend", "vulkan",
+              "--os", "windows",
+              "--model", $ModelPath,
+              "--port", "$Port"
+          )
+          if ($DraftPath -ne "") { $argsList += @("--draft", $DraftPath) }
+          & python @argsList
+          exit $LASTEXITCODE
+          '@
+            Set-Content -Path (Join-Path $scriptsStage "run_chonk_vulkan.ps1") -Value $vulkanPreset -Encoding UTF8
+          }
+
+          Copy-Item "chonk_launch.py" (Join-Path $stage "chonk_launch.py") -Force
+          @"
+          chonk.cpp prebuilt release
+          version=$version
+          target=${{ matrix.target }}
+          backend=${{ matrix.backend }}
+          llama_cpp_base=$env:LLAMA_CPP_BASE_SHA
+          apply_v2_broadening=${{ needs.resolve-config.outputs.apply_v2 }}
+          cuda_archs=$env:CUDA_ARCHS
+          "@ | Set-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Encoding UTF8
+
+          $zipPath = Join-Path "dist" "$bundleName.zip"
+          Compress-Archive -Path $stage -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          Remove-Item $stage -Recurse -Force
+          Get-Item $zipPath | Select-Object Name, Length
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.target }}
+          path: dist/chonk-*.${{ matrix.archive_ext }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Generate SHA256SUMS and Publish Release
+    needs: [resolve-config, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all bundle artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: bundle-*
+          merge-multiple: true
+
+      - name: Generate deterministic SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sha256sum chonk-*.tar.gz chonk-*.zip | LC_ALL=C sort -k 2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload artifacts to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-config.outputs.version }}
+          name: "chonk.cpp ${{ needs.resolve-config.outputs.version }}"
+          draft: ${{ needs.resolve-config.outputs.draft == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/chonk-*.tar.gz
+            dist/chonk-*.zip
+            dist/SHA256SUMS.txt

@@ -1,0 +1,236 @@
+"""CPU-only pytest suite for chonk.cpp 1-click prebuilt release pipeline & installers.
+
+Verifies:
+1. .github/workflows/release-binaries.yml YAML schema, triggers, matrix targets,
+   pinned llama.cpp SHA, CUDA architectures, patch checks, caching, and SHA256SUMS.
+2. Bash syntax (bash -n), LF line endings, and --dry-run behavior for all .sh scripts.
+3. PowerShell 5.1 AST parsing (Parser::ParseFile) and -DryRun behavior for install.ps1.
+4. Documentation cleanliness (concise V2_RELEASE_ROADMAP.md, no em/en/double dashes,
+   and untouched README.md).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW_PATH = ROOT / ".github" / "workflows" / "release-binaries.yml"
+INSTALL_SH = ROOT / "scripts" / "install.sh"
+INSTALL_PS1 = ROOT / "scripts" / "install.ps1"
+RUN_CHONK_SH = ROOT / "scripts" / "run_chonk.sh"
+BUILD_LINUX_SH = ROOT / "scripts" / "build_linux_cuda.sh"
+ROADMAP_DOC = ROOT / "docs" / "V2_RELEASE_ROADMAP.md"
+
+
+def _find_git_bash() -> str | None:
+    candidates = [
+        r"C:\Program Files\Git\bin\bash.exe",
+        shutil.which("bash"),
+    ]
+    for cand in candidates:
+        if cand and Path(cand).is_file() and "system32" not in cand.lower():
+            return cand
+    return None
+
+
+def _find_powershell() -> str | None:
+    for cand in ("powershell.exe", "powershell", "pwsh"):
+        exe = shutil.which(cand)
+        if exe:
+            return exe
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 1. GitHub Actions Release Workflow Verification
+# ---------------------------------------------------------------------------
+
+def test_release_workflow_yaml_and_schema() -> None:
+    assert WORKFLOW_PATH.is_file()
+    raw = WORKFLOW_PATH.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    assert isinstance(data, dict)
+
+    # PyYAML 1.1 parses unquoted `on:` as boolean True
+    triggers = data.get("on") or data.get(True)
+    assert isinstance(triggers, dict)
+    assert "v*" in triggers["push"]["tags"]
+
+    dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
+    assert "apply_v2_broadening" in dispatch_inputs
+    assert dispatch_inputs["apply_v2_broadening"]["type"] == "boolean"
+    assert dispatch_inputs["apply_v2_broadening"]["default"] is True
+
+    env = data["env"]
+    assert env["LLAMA_CPP_BASE_SHA"] == "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
+    assert env["CUDA_ARCHS"] == "75;86;89;120a-real"
+    assert env["CUDA_VERSION"].startswith("12.8")
+
+    jobs = data["jobs"]
+    assert {"resolve-config", "build", "release"}.issubset(jobs.keys())
+
+    matrix_entries = jobs["build"]["strategy"]["matrix"]["include"]
+    targets = {entry["target"]: entry for entry in matrix_entries}
+    assert set(targets.keys()) == {
+        "linux-x64-cuda",
+        "windows-x64-cuda",
+        "linux-x64-vulkan",
+        "windows-x64-vulkan",
+    }
+
+    # Verify pinned SHA assertion, git apply --check, caching, Vulkan flag, and SHA256SUMS
+    build_steps = jobs["build"]["steps"]
+    step_runs = "\n".join(s.get("run", "") for s in build_steps)
+    step_uses = [s.get("uses", "") for s in build_steps]
+
+    assert "git -C llama_src rev-parse HEAD" in step_runs
+    assert "git -C llama_src apply --whitespace=nowarn --check" in step_runs
+    assert "release_bundle/chonk-v1.1.patch" in step_runs
+    assert "git -C llama_src apply --whitespace=error --check" in step_runs
+    assert "patches/chonk-v2-broadening.patch" in step_runs
+    assert "-DGGML_VULKAN=ON" in step_runs
+    assert "LLAMA_NEMOCHONK_GDP3=0" in step_runs
+    assert any(u.startswith("actions/cache@") for u in step_uses)
+
+    # Ensure embedded heredocs in YAML run blocks start at column 0 (no leading spaces)
+    for step in build_steps:
+        if "Stage and package bundle (Linux)" in step.get("name", ""):
+            assert "\n#!/usr/bin/env bash\n" in step["run"]
+
+    release_steps = jobs["release"]["steps"]
+    release_runs = "\n".join(s.get("run", "") for s in release_steps)
+    release_uses = [s.get("uses", "") for s in release_steps]
+    assert "SHA256SUMS.txt" in release_runs
+    assert "sha256sum -c SHA256SUMS.txt" in release_runs
+    assert any(u.startswith("softprops/action-gh-release@") for u in release_uses)
+
+
+# ---------------------------------------------------------------------------
+# 2. Shell Script Syntax (bash -n), LF Line Endings, and Dry-Run Tests
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("script_path", [INSTALL_SH, RUN_CHONK_SH, BUILD_LINUX_SH])
+def test_shell_scripts_lf_and_bash_syntax(script_path: Path) -> None:
+    assert script_path.is_file()
+    raw = script_path.read_bytes()
+    assert b"\r\n" not in raw, f"{script_path.name} must use LF line endings"
+    bash_exe = _find_git_bash()
+    assert bash_exe is not None, "Git Bash or POSIX bash required for bash -n verification"
+    proc = subprocess.run([bash_exe, "-n", str(script_path)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"bash -n failed for {script_path.name}: {proc.stderr}"
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_backend", "expected_suffix"),
+    [
+        ([], "cuda", "linux-x64-cuda.tar.gz"),
+        (["--backend", "vulkan", "--version", "v2.0.0"], "vulkan", "linux-x64-vulkan.tar.gz"),
+    ],
+)
+def test_install_sh_dry_run_and_fail_closed_checksum(
+    extra_args: list[str],
+    expected_backend: str,
+    expected_suffix: str,
+) -> None:
+    bash_exe = _find_git_bash()
+    assert bash_exe is not None
+    proc = subprocess.run(
+        [bash_exe, str(INSTALL_SH), "--dry-run", *extra_args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert f"backend={expected_backend}" in proc.stdout
+    assert expected_suffix in proc.stdout
+    assert "SHA256SUMS.txt" in proc.stdout
+    assert "chonk --model " in proc.stdout
+
+    # Confirm fail-closed SHA-256 verification logic exists in install.sh
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    assert "SHA256 mismatch" in text
+    assert 'if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]' in text
+
+
+# ---------------------------------------------------------------------------
+# 3. PowerShell 5.1 AST Parse Check and Dry-Run Tests
+# ---------------------------------------------------------------------------
+
+def test_install_ps1_ast_parse_ps51() -> None:
+    assert INSTALL_PS1.is_file()
+    ps_exe = _find_powershell()
+    assert ps_exe is not None, "PowerShell required for AST parse verification"
+
+    ast_check = (
+        "$tokens = $null; $errors = $null; "
+        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{INSTALL_PS1}', [ref]$tokens, [ref]$errors); "
+        "if ($errors -and $errors.Count -gt 0) { "
+        "$errors | ForEach-Object { Write-Error $_.Message }; exit 1 "
+        "}"
+    )
+    proc = subprocess.run(
+        [ps_exe, "-NoProfile", "-Command", ast_check],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"PowerShell AST parse failed: {proc.stderr}"
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_backend", "expected_suffix"),
+    [
+        ([], "cuda", "windows-x64-cuda.zip"),
+        (["-Backend", "vulkan", "-Version", "v2.0.0"], "vulkan", "windows-x64-vulkan.zip"),
+    ],
+)
+def test_install_ps1_dry_run_and_fail_closed_checksum(
+    extra_args: list[str],
+    expected_backend: str,
+    expected_suffix: str,
+) -> None:
+    ps_exe = _find_powershell()
+    assert ps_exe is not None
+    proc = subprocess.run(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(INSTALL_PS1), "-DryRun", *extra_args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert f"backend={expected_backend}" in proc.stdout
+    assert expected_suffix in proc.stdout
+    assert "SHA256SUMS.txt" in proc.stdout
+    assert "chonk --model " in proc.stdout
+
+    text = INSTALL_PS1.read_text(encoding="utf-8")
+    assert "Get-FileHash" in text
+    assert "SHA256 mismatch" in text
+    assert "SecurityProtocolType]::Tls12" in text
+
+
+# ---------------------------------------------------------------------------
+# 4. Docs Hygiene & README Preservation
+# ---------------------------------------------------------------------------
+
+def test_roadmap_doc_clean_and_readme_untouched() -> None:
+    assert ROADMAP_DOC.is_file()
+    doc = ROADMAP_DOC.read_text(encoding="utf-8")
+    assert "\u2014" not in doc, "Em dash found in V2_RELEASE_ROADMAP.md"
+    assert "\u2013" not in doc, "En dash found in V2_RELEASE_ROADMAP.md"
+    assert " -- " not in doc.replace("chonk --model", ""), "Prose double dash found in V2_RELEASE_ROADMAP.md"
+    assert "80ca635e13fe0baadbb82861e5937b0400ce7ba2" in doc
+
+    diff = subprocess.run(
+        ["git", "-C", str(ROOT), "diff", "main", "--", "README.md"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert diff.returncode == 0
+    assert diff.stdout.strip() == "", "README.md must remain untouched on v2-1click-release"

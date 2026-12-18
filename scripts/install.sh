@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1-line public installer for chonk.cpp prebuilt Linux binaries (CUDA or Vulkan).
+# Example:
+#   curl -fsSL https://raw.githubusercontent.com/V3sr/chonk.cpp/main/scripts/install.sh | bash
+
+REPO="${CHONK_REPO:-V3sr/chonk.cpp}"
+VERSION="${CHONK_VERSION:-latest}"
+BACKEND="${CHONK_BACKEND:-auto}"
+INSTALL_DIR="${CHONK_INSTALL_DIR:-${HOME}/.local/share/chonk}"
+BIN_LINK_DIR="${CHONK_BIN_DIR:-${HOME}/.local/bin}"
+VRAM_GIB="${CHONK_VRAM_GIB:-}"
+DRY_RUN=0
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [options]
+
+Options:
+  --backend auto|cuda|vulkan   Force backend or auto-detect GPU (default: auto)
+  --version TAG                Release tag or 'latest' (default: latest)
+  --install-dir PATH           Install root (default: ~/.local/share/chonk)
+  --bin-dir PATH               CLI shim directory (default: ~/.local/bin)
+  --repo OWNER/REPO            GitHub repository (default: V3sr/chonk.cpp)
+  --vram-gib GIB               Optional VRAM override in GiB for display/hints
+  --dry-run                    Show resolved URLs, backend, and commands without downloading
+  -h, --help                   Show help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --backend)
+      [[ $# -ge 2 ]] || { echo "error: --backend requires a value" >&2; exit 2; }
+      BACKEND="$2"; shift 2 ;;
+    --version)
+      [[ $# -ge 2 ]] || { echo "error: --version requires a value" >&2; exit 2; }
+      VERSION="$2"; shift 2 ;;
+    --install-dir)
+      [[ $# -ge 2 ]] || { echo "error: --install-dir requires a value" >&2; exit 2; }
+      INSTALL_DIR="$2"; shift 2 ;;
+    --bin-dir)
+      [[ $# -ge 2 ]] || { echo "error: --bin-dir requires a value" >&2; exit 2; }
+      BIN_LINK_DIR="$2"; shift 2 ;;
+    --repo)
+      [[ $# -ge 2 ]] || { echo "error: --repo requires a value" >&2; exit 2; }
+      REPO="$2"; shift 2 ;;
+    --vram-gib)
+      [[ $# -ge 2 ]] || { echo "error: --vram-gib requires a value" >&2; exit 2; }
+      VRAM_GIB="$2"; shift 2 ;;
+    --dry-run)
+      DRY_RUN=1; shift ;;
+    -h|--help)
+      usage; exit 0 ;;
+    *)
+      echo "error: unknown option '$1'" >&2
+      usage >&2
+      exit 2 ;;
+  esac
+done
+
+case "${BACKEND}" in
+  auto|cuda|vulkan) ;;
+  *)
+    echo "error: invalid --backend '${BACKEND}'; expected auto|cuda|vulkan" >&2
+    exit 2 ;;
+esac
+
+OS_ARCH="$(uname -m)"
+if [[ "${OS_ARCH}" != "x86_64" && "${OS_ARCH}" != "amd64" ]]; then
+  echo "error: prebuilt Linux binaries require x86_64 (detected '${OS_ARCH}')" >&2
+  exit 1
+fi
+
+GPU_NAME="unknown"
+GPU_VRAM_GIB="${VRAM_GIB}"
+EFF_BACKEND="${BACKEND}"
+
+detect_hardware() {
+  if [[ "${EFF_BACKEND}" == "vulkan" ]]; then
+    GPU_NAME="Vulkan GPU"
+    [[ -z "${GPU_VRAM_GIB}" ]] && GPU_VRAM_GIB="12.0"
+    return 0
+  fi
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    if [[ "${EFF_BACKEND}" == "auto" ]]; then
+      EFF_BACKEND="cuda"
+    fi
+    GPU_NAME="DryRun-GPU (${EFF_BACKEND})"
+    [[ -z "${GPU_VRAM_GIB}" ]] && GPU_VRAM_GIB="24.0"
+    return 0
+  fi
+
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    local smi_out
+    if smi_out="$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1)"; then
+      if [[ -n "${smi_out}" ]]; then
+        GPU_NAME="${smi_out%%,*}"
+        local mib="${smi_out##*,}"
+        mib="${mib//[[:space:]]/}"
+        if [[ -z "${GPU_VRAM_GIB}" && "${mib}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+          GPU_VRAM_GIB="$(awk -v m="${mib}" 'BEGIN { printf "%.1f", m / 1024.0 }')"
+        fi
+        EFF_BACKEND="cuda"
+        return 0
+      fi
+    fi
+  fi
+
+  if [[ "${EFF_BACKEND}" == "cuda" ]]; then
+    GPU_NAME="NVIDIA CUDA (forced)"
+    [[ -z "${GPU_VRAM_GIB}" ]] && GPU_VRAM_GIB="24.0"
+    return 0
+  fi
+
+  if command -v vulkaninfo >/dev/null 2>&1 || ls /dev/dri/renderD* >/dev/null 2>&1; then
+    EFF_BACKEND="vulkan"
+    GPU_NAME="AMD/Intel Vulkan GPU"
+    [[ -z "${GPU_VRAM_GIB}" ]] && GPU_VRAM_GIB="12.0"
+    return 0
+  fi
+
+  echo "error: could not detect NVIDIA CUDA (nvidia-smi) or Vulkan GPU. Re-run with --backend cuda or --backend vulkan." >&2
+  exit 1
+}
+
+detect_hardware
+
+if [[ "${VERSION}" == "latest" ]]; then
+  DOWNLOAD_BASE="https://github.com/${REPO}/releases/latest/download"
+else
+  DOWNLOAD_BASE="https://github.com/${REPO}/releases/download/${VERSION}"
+fi
+
+SUMS_URL="${DOWNLOAD_BASE}/SHA256SUMS.txt"
+TARGET_SUFFIX="linux-x64-${EFF_BACKEND}.tar.gz"
+SHIM_PATH="${BIN_LINK_DIR}/chonk"
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "[dry-run] repo=${REPO} version=${VERSION}"
+  echo "[dry-run] backend=${EFF_BACKEND} gpu='${GPU_NAME}' vram_gib=${GPU_VRAM_GIB}"
+  echo "[dry-run] sha256sums_url=${SUMS_URL}"
+  echo "[dry-run] asset_pattern=chonk-*-${TARGET_SUFFIX}"
+  echo "[dry-run] install_dir=${INSTALL_DIR}"
+  echo "[dry-run] shim_path=${SHIM_PATH}"
+  echo "chonk --model /path/to/NemoChonk-Nano-95B-Q8_0-MXFP4.gguf"
+  exit 0
+fi
+
+fetch_file() {
+  local url="$1"
+  local out="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 -o "${out}" "${url}"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "${out}" "${url}"
+  else
+    echo "error: curl or wget is required" >&2
+    exit 1
+  fi
+}
+
+compute_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file}" | awk '{ print tolower($1) }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file}" | awk '{ print tolower($1) }'
+  else
+    echo "error: sha256sum or shasum is required for verification" >&2
+    exit 1
+  fi
+}
+
+PY_BIN="${PYTHON_BIN:-python3}"
+if ! command -v "${PY_BIN}" >/dev/null 2>&1; then
+  if command -v python >/dev/null 2>&1; then
+    PY_BIN="python"
+  else
+    echo "error: python3 is required to run chonk_launch.py" >&2
+    exit 1
+  fi
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf -- "${TMP_DIR}"' EXIT
+
+SUMS_FILE="${TMP_DIR}/SHA256SUMS.txt"
+echo "Fetching checksum manifest from ${SUMS_URL}..."
+fetch_file "${SUMS_URL}" "${SUMS_FILE}"
+
+MATCH_LINE="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+\*?chonk-[^[:space:]]*-${TARGET_SUFFIX}$" "${SUMS_FILE}" | head -n 1 || true)"
+if [[ -z "${MATCH_LINE}" ]]; then
+  echo "error: no entry matching '*${TARGET_SUFFIX}' found in ${SUMS_URL}" >&2
+  exit 1
+fi
+
+EXPECTED_SHA="$(awk '{ print tolower($1) }' <<<"${MATCH_LINE}")"
+ASSET_NAME="$(awk '{ sub(/^\*/, "", $2); print $2 }' <<<"${MATCH_LINE}")"
+ASSET_URL="${DOWNLOAD_BASE}/${ASSET_NAME}"
+ARCHIVE_PATH="${TMP_DIR}/${ASSET_NAME}"
+
+echo "Downloading ${ASSET_URL}..."
+fetch_file "${ASSET_URL}" "${ARCHIVE_PATH}"
+
+ACTUAL_SHA="$(compute_sha256 "${ARCHIVE_PATH}")"
+if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
+  echo "error: SHA256 mismatch for ${ASSET_NAME}! expected=${EXPECTED_SHA} actual=${ACTUAL_SHA}" >&2
+  exit 1
+fi
+echo "SHA256 verified: ${ACTUAL_SHA}"
+
+EXTRACT_DIR="${TMP_DIR}/extract"
+mkdir -p "${EXTRACT_DIR}"
+tar -xzf "${ARCHIVE_PATH}" -C "${EXTRACT_DIR}"
+
+BUNDLE_ROOT="$(find "${EXTRACT_DIR}" -mindepth 1 -maxdepth 2 -name "chonk_launch.py" -printf '%h\n' | head -n 1 || true)"
+if [[ -z "${BUNDLE_ROOT}" || ! -x "${BUNDLE_ROOT}/bin/llama-server" ]]; then
+  echo "error: unexpected archive structure in ${ASSET_NAME}" >&2
+  exit 1
+fi
+
+rm -rf "${INSTALL_DIR}"
+mkdir -p "$(dirname -- "${INSTALL_DIR}")" "${BIN_LINK_DIR}"
+mv "${BUNDLE_ROOT}" "${INSTALL_DIR}"
+
+cat > "${SHIM_PATH}" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+INSTALL_DIR="${INSTALL_DIR}"
+DEFAULT_BACKEND="${EFF_BACKEND}"
+export LD_LIBRARY_PATH="\${INSTALL_DIR}/bin\${LD_LIBRARY_PATH:+:\${LD_LIBRARY_PATH}}"
+HAS_BACKEND=0
+for arg in "\$@"; do
+  if [[ "\${arg}" == "--backend" || "\${arg}" == --backend=* ]]; then
+    HAS_BACKEND=1
+    break
+  fi
+done
+EXTRA_BACKEND=()
+if [[ "\${HAS_BACKEND}" -eq 0 ]]; then
+  EXTRA_BACKEND=("--backend" "\${DEFAULT_BACKEND}")
+  if [[ "\${DEFAULT_BACKEND}" == "vulkan" ]]; then
+    export LLAMA_NEMOCHONK_GDP3=0
+  fi
+fi
+exec "${PY_BIN}" -B "\${INSTALL_DIR}/chonk_launch.py" --bin-dir "\${INSTALL_DIR}/bin" "\${EXTRA_BACKEND[@]}" "\$@"
+EOF
+chmod +x "${SHIM_PATH}"
+
+echo ""
+echo "Installed chonk.cpp (${EFF_BACKEND}, GPU: ${GPU_NAME}, ${GPU_VRAM_GIB} GiB) to ${INSTALL_DIR}"
+echo "CLI shim installed at ${SHIM_PATH}"
+if [[ ":${PATH}:" != *":${BIN_LINK_DIR}:"* ]]; then
+  echo "Add ${BIN_LINK_DIR} to PATH if needed:"
+  echo "  export PATH=\"${BIN_LINK_DIR}:\$PATH\""
+fi
+echo ""
+echo "Run with 1 line:"
+echo "chonk --model /path/to/NemoChonk-Nano-95B-Q8_0-MXFP4.gguf"
