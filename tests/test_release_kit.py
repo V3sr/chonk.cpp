@@ -11,9 +11,11 @@ Verifies:
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import pytest
 import yaml
@@ -108,6 +110,101 @@ def test_release_workflow_yaml_and_schema() -> None:
     assert "SHA256SUMS.txt" in release_runs
     assert "sha256sum -c SHA256SUMS.txt" in release_runs
     assert any(u.startswith("softprops/action-gh-release@") for u in release_uses)
+
+
+def test_release_workflow_reliability_and_script_syntax() -> None:
+    """Prevent CI regressions seen in early release runs and syntax-check every inline script."""
+    raw = WORKFLOW_PATH.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+
+    # 1. Forbid fragile third-party Vulkan source builders and MSBuild CUDA toolset traps
+    assert "humbletim/setup-vulkan-sdk" not in raw, "Do not use humbletim/setup-vulkan-sdk"
+    assert "vulkan-components:" not in raw
+    assert 'Visual Studio 17 2022' not in raw, "Use Ninja Multi-Config + vcvarsall.bat on Windows"
+    assert "-T" not in raw or "cuda=" not in raw, "Do not rely on MSBuild Visual Studio CUDA toolset integration"
+
+    # 2. Assert pinned upstream-proven SDK and build configurations
+    env = data["env"]
+    assert env["VULKAN_VERSION"] == "1.4.357.0"
+
+    build_steps = data["jobs"]["build"]["steps"]
+    step_runs = "\n".join(s.get("run", "") for s in build_steps)
+    assert "libvulkan-dev" in step_runs
+    assert "vulkansdk-windows-X64-" in step_runs
+    for pkg in ("cuda_nvcc", "cuda_cudart", "libcublas", "cuda_cccl", "cuda_nvml_dev", "cuda_nvtx"):
+        assert pkg in step_runs, f"Missing required Windows CUDA redistrib archive: {pkg}"
+    assert "vcvarsall.bat" in step_runs
+    assert '"Ninja Multi-Config"' in step_runs
+    assert '"-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%"' in step_runs, (
+        "Windows cmd must double-quote -DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS% so ';' is not split"
+    )
+
+    # 3. Fail-closed runtime library bundling and symlink hygiene
+    assert "cp -a" in step_runs
+    assert "-xtype l" in step_runs
+    assert "Missing required CUDA runtime DLL" in step_runs
+    assert "Missing required CUDA runtime library" in step_runs
+
+    # 4. Syntax-check every inline bash and pwsh step across all jobs in the workflow
+    bash_exe = _find_git_bash()
+    ps_exe = _find_powershell()
+    assert bash_exe is not None, "bash required for workflow script syntax verification"
+    assert ps_exe is not None, "PowerShell required for workflow script syntax verification"
+
+    expr_re = re.compile(r"\$\{\{.*?\}\}")
+    checked_bash = 0
+    checked_pwsh = 0
+
+    for job_name, job in data["jobs"].items():
+        for step in job.get("steps", []):
+            run_body = step.get("run")
+            if not run_body:
+                continue
+            shell = step.get("shell", "bash")
+            sanitized = expr_re.sub("dummy_value", run_body)
+            step_label = f"{job_name} / {step.get('name', '<unnamed>')}"
+
+            if shell == "bash":
+                checked_bash += 1
+                with tempfile.NamedTemporaryFile("w", suffix=".sh", encoding="utf-8", newline="\n", delete=False) as tf:
+                    tf.write(sanitized)
+                    tmp_path = Path(tf.name)
+                try:
+                    proc = subprocess.run([bash_exe, "-n", str(tmp_path)], capture_output=True, text=True, check=False)
+                    assert proc.returncode == 0, f"bash -n failed in {step_label}: {proc.stderr}"
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+            elif shell == "pwsh":
+                checked_pwsh += 1
+                with tempfile.NamedTemporaryFile("w", suffix=".ps1", encoding="utf-8", newline="\n", delete=False) as tf:
+                    tf.write(sanitized)
+                    tmp_path = Path(tf.name)
+                try:
+                    ast_check = (
+                        "$tokens = $null; $errors = $null; "
+                        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{tmp_path}', [ref]$tokens, [ref]$errors); "
+                        "if ($errors -and $errors.Count -gt 0) { "
+                        "$errors | ForEach-Object { Write-Error $_.Message }; exit 1 "
+                        "}"
+                    )
+                    proc = subprocess.run([ps_exe, "-NoProfile", "-Command", ast_check], capture_output=True, text=True, check=False)
+                    assert proc.returncode == 0, f"PowerShell AST parse failed in {step_label}: {proc.stderr}"
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+
+    assert checked_bash >= 6
+    assert checked_pwsh >= 4
+
+
+def test_ci_preflight_workflow_exists_and_valid() -> None:
+    preflight_path = ROOT / ".github" / "workflows" / "ci-preflight.yml"
+    assert preflight_path.is_file()
+    data = yaml.safe_load(preflight_path.read_text(encoding="utf-8"))
+    triggers = data.get("on") or data.get(True)
+    assert "main" in triggers["push"]["branches"]
+    assert "main" in triggers["pull_request"]["branches"]
+    steps = data["jobs"]["preflight"]["steps"]
+    assert any("pytest tests/" in s.get("run", "") for s in steps)
 
 
 # ---------------------------------------------------------------------------

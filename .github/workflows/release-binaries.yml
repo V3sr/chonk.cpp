@@ -29,6 +29,7 @@ env:
   LLAMA_CPP_BASE_SHA: "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
   CUDA_VERSION: "12.8.0"
   CUDA_ARCHS: "75;86;89;120a-real"
+  VULKAN_VERSION: "1.4.357.0"
 
 jobs:
   resolve-config:
@@ -137,15 +138,6 @@ jobs:
           restore-keys: |
             ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-
 
-      - name: Cache sccache (Windows)
-        if: matrix.platform == 'windows'
-        uses: actions/cache@v4
-        with:
-          path: ~/AppData/Local/Mozilla/sccache
-          key: sccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ needs.resolve-config.outputs.apply_v2 }}-${{ hashFiles('release_bundle/chonk-v1.1.patch', 'patches/chonk-v2-broadening.patch') }}
-          restore-keys: |
-            sccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-
-
       - name: Install build tools (Linux)
         if: matrix.platform == 'linux'
         shell: bash
@@ -173,13 +165,20 @@ jobs:
           echo "CUDA_PATH=/usr/local/cuda-12.8" >> "${GITHUB_ENV}"
           echo "CUDAToolkit_ROOT=/usr/local/cuda-12.8" >> "${GITHUB_ENV}"
 
+      - name: Install Vulkan dev headers (Linux)
+        if: matrix.target == 'linux-x64-vulkan'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends libvulkan-dev
+
       - name: Cache CUDA 12.8 Toolkit (Windows)
         if: matrix.target == 'windows-x64-cuda'
         id: cuda-win-cache
         uses: actions/cache@v4
         with:
           path: C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8
-          key: win-cuda-12.8.0-minimal-v1
+          key: win-cuda-12.8.0-redist-v2
 
       - name: Install CUDA 12.8 Toolkit (Windows)
         if: matrix.target == 'windows-x64-cuda'
@@ -188,30 +187,67 @@ jobs:
           $ErrorActionPreference = "Stop"
           $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
           if (-not (Test-Path (Join-Path $cudaRoot "bin\nvcc.exe"))) {
-            $installer = "$env:TEMP\cuda_12.8.0_network.exe"
-            $url = "https://developer.download.nvidia.com/compute/cuda/12.8.0/network_installers/cuda_12.8.0_windows_network.exe"
-            Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
-            $proc = Start-Process -FilePath $installer -ArgumentList "-s", "nvcc_12.8", "cudart_12.8", "cublas_12.8", "cublas_dev_12.8" -Wait -PassThru
-            if ($proc.ExitCode -ne 0) {
-              throw "CUDA 12.8 installer exited with code $($proc.ExitCode)"
+            New-Item -ItemType Directory -Force -Path $cudaRoot | Out-Null
+            $base = "https://developer.download.nvidia.com/compute/cuda/redist"
+            $archives = @(
+              "cuda_nvcc/windows-x86_64/cuda_nvcc-windows-x86_64-12.8.61-archive.zip",
+              "cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.8.57-archive.zip",
+              "libcublas/windows-x86_64/libcublas-windows-x86_64-12.8.3.14-archive.zip",
+              "cuda_cccl/windows-x86_64/cuda_cccl-windows-x86_64-12.8.55-archive.zip",
+              "cuda_nvml_dev/windows-x86_64/cuda_nvml_dev-windows-x86_64-12.8.55-archive.zip",
+              "cuda_nvtx/windows-x86_64/cuda_nvtx-windows-x86_64-12.8.55-archive.zip"
+            )
+            $tmp = Join-Path $env:RUNNER_TEMP "cuda_12_8_redist"
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            foreach ($rel in $archives) {
+              $zipPath = Join-Path $tmp (Split-Path $rel -Leaf)
+              $extractDir = Join-Path $tmp ([IO.Path]::GetFileNameWithoutExtension($zipPath))
+              curl.exe -fsSL -o $zipPath "$base/$rel"
+              if ($LASTEXITCODE -ne 0) { throw "Failed to download $rel" }
+              New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+              tar.exe -xf $zipPath -C $extractDir
+              if ($LASTEXITCODE -ne 0) { throw "Failed to extract $zipPath" }
+              Get-ChildItem -Path $extractDir -Directory | ForEach-Object {
+                Copy-Item -Path (Join-Path $_.FullName "*") -Destination $cudaRoot -Recurse -Force
+              }
+              Remove-Item $zipPath, $extractDir -Recurse -Force -ErrorAction SilentlyContinue
             }
-            Remove-Item $installer -Force -ErrorAction SilentlyContinue
           }
           "$cudaRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "CUDA_PATH=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CUDA_PATH_V12_8=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "CUDAToolkit_ROOT=$cudaRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Setup sccache (Windows)
-        if: matrix.platform == 'windows'
-        uses: mozilla-actions/sccache-action@v0.0.9
-
-      - name: Setup Vulkan SDK
-        if: matrix.backend == 'vulkan'
-        uses: humbletim/setup-vulkan-sdk@v1.2.1
+      - name: Cache Vulkan SDK (Windows)
+        if: matrix.target == 'windows-x64-vulkan'
+        uses: actions/cache@v4
         with:
-          vulkan-query-version: latest
-          vulkan-components: Vulkan-Headers,Vulkan-Loader,glslc
-          vulkan-use-cache: true
+          path: C:\VulkanSDK\${{ env.VULKAN_VERSION }}
+          key: win-vulkan-sdk-${{ env.VULKAN_VERSION }}-v1
+
+      - name: Install Vulkan SDK (Windows)
+        if: matrix.target == 'windows-x64-vulkan'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vulkanVer = $env:VULKAN_VERSION
+          $vulkanRoot = "C:\VulkanSDK\$vulkanVer"
+          if (-not (Test-Path (Join-Path $vulkanRoot "Include\vulkan\vulkan.h"))) {
+            $installer = Join-Path $env:RUNNER_TEMP "VulkanSDK-Installer.exe"
+            $url = "https://sdk.lunarg.com/sdk/download/$vulkanVer/windows/vulkansdk-windows-X64-$vulkanVer.exe"
+            curl.exe -fsSL -o $installer $url
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download Vulkan SDK $vulkanVer" }
+            & $installer --accept-licenses --default-answer --confirm-command install
+            if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installer exited with code $LASTEXITCODE" }
+            Remove-Item $installer -Force -ErrorAction SilentlyContinue
+          }
+          "VULKAN_SDK=$vulkanRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$vulkanRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Ninja (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: choco install ninja -y --no-progress
 
       - name: Checkout pinned llama.cpp base and verify SHA
         shell: bash
@@ -281,35 +317,26 @@ jobs:
 
       - name: Configure and build (Windows)
         if: matrix.platform == 'windows'
-        shell: pwsh
+        shell: cmd
         run: |
-          $ErrorActionPreference = "Stop"
-          $cmakeFlags = @(
-            "-S", "llama_src",
-            "-B", "build",
-            "-G", "Visual Studio 17 2022",
-            "-A", "x64",
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DLLAMA_CURL=OFF",
-            "-DLLAMA_BUILD_TESTS=OFF"
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+          if "${{ matrix.backend }}"=="cuda" (
+            cmake -S llama_src -B build -G "Ninja Multi-Config" ^
+              -DLLAMA_CURL=OFF ^
+              -DLLAMA_BUILD_TESTS=OFF ^
+              -DGGML_CUDA=ON ^
+              "-DCMAKE_CUDA_ARCHITECTURES=%CUDA_ARCHS%" ^
+              -DGGML_CUDA_FA_ALL_QUANTS=ON || exit /b 1
+          ) else (
+            cmake -S llama_src -B build -G "Ninja Multi-Config" ^
+              -DLLAMA_CURL=OFF ^
+              -DLLAMA_BUILD_TESTS=OFF ^
+              -DGGML_CUDA=OFF ^
+              -DGGML_VULKAN=ON || exit /b 1
           )
-          if ("${{ matrix.backend }}" -eq "cuda") {
-            $cmakeFlags += @(
-              "-DGGML_CUDA=ON",
-              "-DCMAKE_CUDA_ARCHITECTURES=$env:CUDA_ARCHS",
-              "-DGGML_CUDA_FA_ALL_QUANTS=ON",
-              "-T", "cuda=$env:CUDA_PATH"
-            )
-          } else {
-            $cmakeFlags += @(
-              "-DGGML_CUDA=OFF",
-              "-DGGML_VULKAN=ON"
-            )
-          }
-          cmake @cmakeFlags
-          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
-          cmake --build build --config Release --target llama-server llama-cli llama-perplexity --parallel
-          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+          set /A NINJA_JOBS=%NUMBER_OF_PROCESSORS%-1
+          if %NINJA_JOBS% LSS 1 set NINJA_JOBS=1
+          cmake --build build --config Release --target llama-server llama-cli llama-perplexity -j %NINJA_JOBS% || exit /b 1
 
       - name: Stage and package bundle (Linux)
         if: matrix.platform == 'linux'
@@ -326,12 +353,23 @@ jobs:
             chmod +x "${STAGE}/bin/${bin}"
           done
 
-          # Bundle ggml/llama/mtmd shared libraries next to binaries ($ORIGIN RPATH)
-          find build -maxdepth 4 \( -type f -o -type l \) -name "lib*.so*" -exec cp -Ln {} "${STAGE}/bin/" \;
+          # Bundle ggml/llama/mtmd shared libraries next to binaries ($ORIGIN RPATH), preserving symlinks
+          find build/bin -maxdepth 1 \( -type f -o -type l \) -name "lib*.so*" -exec cp -a {} "${STAGE}/bin/" \;
           if [[ "${{ matrix.backend }}" == "cuda" ]]; then
             for libpat in "libcudart.so*" "libcublas.so*" "libcublasLt.so*"; do
-              find /usr/local/cuda-12.8/targets/x86_64-linux/lib -maxdepth 1 \( -type f -o -type l \) -name "${libpat}" -exec cp -Ln {} "${STAGE}/bin/" \; || true
+              matches="$(find /usr/local/cuda-12.8/targets/x86_64-linux/lib -maxdepth 1 \( -type f -o -type l \) -name "${libpat}")"
+              if [[ -z "${matches}" ]]; then
+                echo "ERROR: Missing required CUDA runtime library matching ${libpat}" >&2
+                exit 1
+              fi
+              find /usr/local/cuda-12.8/targets/x86_64-linux/lib -maxdepth 1 \( -type f -o -type l \) -name "${libpat}" -exec cp -a {} "${STAGE}/bin/" \;
             done
+          fi
+          BROKEN_LINKS="$(find "${STAGE}/bin" -xtype l)"
+          if [[ -n "${BROKEN_LINKS}" ]]; then
+            echo "ERROR: Broken symlinks in staged bundle:" >&2
+            echo "${BROKEN_LINKS}" >&2
+            exit 1
           fi
 
           cp chonk_launch.py "${STAGE}/chonk_launch.py"
@@ -385,7 +423,9 @@ jobs:
           if ("${{ matrix.backend }}" -eq "cuda") {
             $cudaBin = Join-Path $env:CUDA_PATH "bin"
             foreach ($pat in @("cudart64_12*.dll", "cublas64_12*.dll", "cublasLt64_12*.dll")) {
-              Get-ChildItem -Path $cudaBin -Filter $pat -ErrorAction SilentlyContinue | Copy-Item -Destination $binStage -Force
+              $found = @(Get-ChildItem -Path $cudaBin -Filter $pat -File)
+              if ($found.Count -eq 0) { throw "Missing required CUDA runtime DLL matching $pat in $cudaBin" }
+              $found | Copy-Item -Destination $binStage -Force
             }
             Copy-Item "release_bundle\run_nemochonk_3090_108tps.ps1" (Join-Path $scriptsStage "run_nemochonk_3090_108tps.ps1") -Force
           } else {

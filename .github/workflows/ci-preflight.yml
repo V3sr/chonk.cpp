@@ -1,0 +1,35 @@
+name: CI Preflight
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Preflight Tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout chonk.cpp
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run CPU-only test suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          git show-ref --verify --quiet refs/heads/main || git branch main origin/main
+          python -m pip install --quiet pytest pyyaml
+          python -m pytest tests/ -v
