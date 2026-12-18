@@ -331,14 +331,31 @@ def test_cpp_broadening_patch_integrity_and_apply_check() -> None:
         verify_tree = ROOT / "_pytest_verify_v11"
         if verify_tree.exists():
             subprocess.run(["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(verify_tree)], check=False)
+        # Lab checkouts carry a v1.1-base ref. A llama_src created by
+        # scripts/build_linux_cuda.sh only has the pinned base commit, so
+        # rebuild the v1.1 tree from it by applying chonk-v1.1.patch.
+        has_v11_ref = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--verify", "--quiet", "v1.1-base^{commit}"],
+            capture_output=True,
+            check=False,
+        ).returncode == 0
         try:
             subprocess.run(
-                ["git", "-C", str(repo_dir), "worktree", "add", "--detach", str(verify_tree), "v1.1-base"],
+                ["git", "-C", str(repo_dir), "worktree", "add", "--detach", str(verify_tree),
+                 "v1.1-base" if has_v11_ref else "HEAD"],
                 check=True,
                 capture_output=True,
                 text=True,
             )
             subprocess.run(["git", "-C", str(verify_tree), "config", "core.longpaths", "true"], check=True)
+            if not has_v11_ref:
+                subprocess.run(
+                    ["git", "-C", str(verify_tree), "apply", "--whitespace=nowarn",
+                     str(ROOT / "release_bundle" / "chonk-v1.1.patch")],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
             chk = subprocess.run(
                 ["git", "-C", str(verify_tree), "apply", "--whitespace=error", "--check", str(patch_file)],
                 capture_output=True,

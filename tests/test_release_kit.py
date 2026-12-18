@@ -11,6 +11,7 @@ Verifies:
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -46,6 +47,16 @@ def _find_powershell() -> str | None:
         if exe:
             return exe
     return None
+
+
+def _require_powershell(reason: str) -> str:
+    """Return a PowerShell executable; skip locally if none, but fail in CI."""
+    ps_exe = _find_powershell()
+    if ps_exe is None:
+        if os.environ.get("CI"):
+            pytest.fail(f"PowerShell required in CI for {reason}")
+        pytest.skip(f"PowerShell not installed; skipping {reason}")
+    return ps_exe
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +160,8 @@ def test_release_workflow_reliability_and_script_syntax() -> None:
     bash_exe = _find_git_bash()
     ps_exe = _find_powershell()
     assert bash_exe is not None, "bash required for workflow script syntax verification"
-    assert ps_exe is not None, "PowerShell required for workflow script syntax verification"
+    if ps_exe is None and os.environ.get("CI"):
+        pytest.fail("PowerShell required in CI for workflow script syntax verification")
 
     expr_re = re.compile(r"\$\{\{.*?\}\}")
     checked_bash = 0
@@ -176,6 +188,8 @@ def test_release_workflow_reliability_and_script_syntax() -> None:
                     tmp_path.unlink(missing_ok=True)
             elif shell == "pwsh":
                 checked_pwsh += 1
+                if ps_exe is None:
+                    continue
                 with tempfile.NamedTemporaryFile("w", suffix=".ps1", encoding="utf-8", newline="\n", delete=False) as tf:
                     tf.write(sanitized)
                     tmp_path = Path(tf.name)
@@ -260,8 +274,7 @@ def test_install_sh_dry_run_and_fail_closed_checksum(
 
 def test_install_ps1_ast_parse_ps51() -> None:
     assert INSTALL_PS1.is_file()
-    ps_exe = _find_powershell()
-    assert ps_exe is not None, "PowerShell required for AST parse verification"
+    ps_exe = _require_powershell("install.ps1 AST parse verification")
 
     ast_check = (
         "$tokens = $null; $errors = $null; "
@@ -291,8 +304,7 @@ def test_install_ps1_dry_run_and_fail_closed_checksum(
     expected_backend: str,
     expected_suffix: str,
 ) -> None:
-    ps_exe = _find_powershell()
-    assert ps_exe is not None
+    ps_exe = _require_powershell("install.ps1 dry-run verification")
     proc = subprocess.run(
         [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(INSTALL_PS1), "-DryRun", *extra_args],
         capture_output=True,
