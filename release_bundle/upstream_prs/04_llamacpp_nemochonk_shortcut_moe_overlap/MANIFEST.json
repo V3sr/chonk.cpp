@@ -1,0 +1,24 @@
+{
+  "slug": "04_llamacpp_nemochonk_shortcut_moe_overlap",
+  "target_repo": "ggml-org/llama.cpp",
+  "target_branch": "master",
+  "verified_base_commit": "9f7ebbcb92adac5dda02cd4ed6d92e3d796f4567",
+  "patch_file": "04_nemochonk_shortcut_moe_overlap.patch",
+  "patch_sha256": "988627af95370d8116e8b4f8a8b1e83ac1b425ac778294ec6b7c1300ca08819f",
+  "git_apply_check": "PASS (clean apply + --index --check + --whitespace=error on 9f7ebbc)",
+  "stacking": "standalone",
+  "depends_on": [],
+  "touched_files": [
+    "src/llama-graph.cpp",
+    "src/llama-graph.h",
+    "src/llama-moe-cache.cpp",
+    "src/llama-moe-cache.h",
+    "src/models/models.h",
+    "src/models/nemochonk.cpp"
+  ],
+  "additions": 80,
+  "deletions": 24,
+  "upstream_overlap_check": "Orthogonal to #35007 (host direct-I/O large-batch prefill read-ahead, off in decode) and distinct from #32066 (speculative next-layer upload). LLAMA_MOE_CACHE_STATS JSON telemetry cleanly stripped to chonk.cpp repo.",
+  "recommendation": "Open Day-0",
+  "source_raw_bundle": "pr4_llamacpp_shortcut_moe_prefetch + pr5 build_shared overlap hunk (telemetry stripped)"
+}

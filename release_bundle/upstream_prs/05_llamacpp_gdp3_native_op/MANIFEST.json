@@ -1,0 +1,32 @@
+{
+  "slug": "05_llamacpp_gdp3_native_op",
+  "target_repo": "ggml-org/llama.cpp",
+  "target_branch": "master",
+  "verified_base_commit": "9f7ebbcb92adac5dda02cd4ed6d92e3d796f4567",
+  "patch_file": "05_ggml_nemochonk_gdp3_op.patch",
+  "patch_sha256": "34347693c55954e0fff163e5a766693b078ab2cf89ad6628c6da805f69aa425f",
+  "git_apply_check": "PASS (clean apply + --index --check + --whitespace=error on 9f7ebbc)",
+  "stacking": "standalone",
+  "depends_on": [],
+  "touched_files": [
+    "ggml/include/ggml-rpc.h",
+    "ggml/include/ggml.h",
+    "ggml/src/ggml-backend-meta.cpp",
+    "ggml/src/ggml-cpu/ggml-cpu.c",
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cpu/ops.h",
+    "ggml/src/ggml-cuda/gated_delta_net.cu",
+    "ggml/src/ggml-cuda/gated_delta_net.cuh",
+    "ggml/src/ggml-cuda/ggml-cuda.cu",
+    "ggml/src/ggml.c",
+    "src/llama-hparams.cpp",
+    "src/llama-hparams.h",
+    "src/models/nemochonk.cpp",
+    "tests/test-backend-ops.cpp"
+  ],
+  "additions": 613,
+  "deletions": 21,
+  "upstream_overlap_check": "Complementary to #35025 (OPEN, recurrent replay on padded square GDN). No duplicate rectangular GDP op PR exists upstream.",
+  "recommendation": "Open Day-0",
+  "source_raw_bundle": "pr1_llamacpp_gdp3"
+}

@@ -1,0 +1,859 @@
+diff --git a/ggml/include/ggml-rpc.h b/ggml/include/ggml-rpc.h
+index fd97b3a..37f4365 100644
+--- a/ggml/include/ggml-rpc.h
++++ b/ggml/include/ggml-rpc.h
+@@ -8,10 +8,10 @@ extern "C" {
+ 
+ #define RPC_PROTO_MAJOR_VERSION    12
+ #define RPC_PROTO_MINOR_VERSION    0
+-#define RPC_PROTO_PATCH_VERSION    0
++#define RPC_PROTO_PATCH_VERSION    1
+ 
+ #ifdef  __cplusplus
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
+ #endif
+ 
+ #define GGML_RPC_MAX_SERVERS       16
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 9a824d4..35454c4 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -437,6 +437,8 @@ extern "C" {
+ 
+         GGML_OP_SIGMOID_BACK,
+ 
++        GGML_OP_GATED_DELTA_PRODUCT,
++
+         GGML_OP_COUNT,
+     };
+ 
+@@ -2532,6 +2534,28 @@ extern "C" {
+             int64_t               K),
+         "use ggml_gated_delta_net_ext instead");
+ 
++    // gated delta product: R Householder delta updates per token on a rectangular [S_k, S_v] state, one decay and
++    // one read per token (Mistral NemoChonk GDP, R = 3). Inputs use the GGML fastest-first layout:
++    //   q     : [S_k, H, n_tokens, n_seqs]       contiguous rows
++    //   k     : [S_k, H, R*n_tokens, n_seqs]     update-major: row 3*t + r is update r of token t
++    //   v     : [S_v, H, R, n_tokens*n_seqs]     may be a strided view: nb[2] is the update stride and nb[3] the
++    //                                            token stride, both in bytes; the two are never merged
++    //   g     : [1, H, n_tokens, n_seqs]         log decay, applied once before update 0
++    //   beta  : [1, H, R*n_tokens, n_seqs]
++    //   state : [S_k, S_v, H, n_seqs]            initial state, rows of S_k contiguous, nb[1..3] may be strided
++    //                                            (a square padded state can be read through a view)
++    // q, k and v are F32 or BF16 (one type for the three), the other inputs and the output are F32.
++    // The output packs the read [S_v, H, n_tokens, n_seqs] (scaled by 1/sqrt(S_k)) followed by the final
++    // contiguous state [S_k, S_v, H, n_seqs].
++    GGML_API struct ggml_tensor * ggml_gated_delta_product(
++            struct ggml_context * ctx,
++            struct ggml_tensor  * q,
++            struct ggml_tensor  * k,
++            struct ggml_tensor  * v,
++            struct ggml_tensor  * g,
++            struct ggml_tensor  * beta,
++            struct ggml_tensor  * state);
++
+     // DSA lightning indexer
+     //
+     // q:       [n_embd_idx, n_head_idx, n_batch, ne3 ]
+diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
+index 09c2100..93b7c79 100644
+--- a/ggml/src/ggml-backend-meta.cpp
++++ b/ggml/src/ggml-backend-meta.cpp
+@@ -1184,7 +1184,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+             case GGML_OP_SOLVE_TRI: {
+                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+             } break;
+-            case GGML_OP_GATED_DELTA_NET: {
++            case GGML_OP_GATED_DELTA_NET:
++            case GGML_OP_GATED_DELTA_PRODUCT: {
+                 split_state = handle_gated_delta_net(src_ss);
+             } break;
+             case GGML_OP_LIGHTNING_INDEXER: {
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index dc1a349..73032ce 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -2284,6 +2284,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+             {
+                 ggml_compute_forward_gated_delta_net(params, tensor);
+             } break;
++        case GGML_OP_GATED_DELTA_PRODUCT:
++            {
++                ggml_compute_forward_gated_delta_product(params, tensor);
++            } break;
+         case GGML_OP_LIGHTNING_INDEXER:
+             {
+                 ggml_compute_forward_lightning_indexer(params, tensor);
+@@ -2483,6 +2487,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+         case GGML_OP_COUNT_EQUAL:
+         case GGML_OP_SOLVE_TRI:
+         case GGML_OP_GATED_DELTA_NET:
++        case GGML_OP_GATED_DELTA_PRODUCT:
+         case GGML_OP_DSV4_HC_COMB:
+         case GGML_OP_DSV4_HC_PRE:
+         case GGML_OP_DSV4_HC_POST:
+@@ -3232,6 +3237,13 @@ struct ggml_cplan ggml_graph_plan(
+                         const int64_t per_thread = S_v + (K > 1 || keep ? S_v * S_v : 0) + (node->src[0]->type != GGML_TYPE_F32 ? 3 * S_v : 0);
+                         cur = per_thread * sizeof(float) * n_tasks;
+                     } break;
++                case GGML_OP_GATED_DELTA_PRODUCT:
++                    {
++                        // the state, the delta and the converted k/q row of each thread
++                        const int64_t S_k = node->src[0]->ne[0];
++                        const int64_t S_v = node->src[2]->ne[0];
++                        cur = (S_k*S_v + S_v + S_k) * sizeof(float) * n_tasks;
++                    } break;
+                 case GGML_OP_COUNT:
+                     {
+                         GGML_ABORT("fatal error");
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index eccb836..872bcf1 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -11585,6 +11585,110 @@ void ggml_compute_forward_gated_delta_net(
+     }
+ }
+ 
++// ggml_compute_forward_gated_delta_product
++// scalar reference of ggml_gated_delta_product: per (head, seq) one [S_k, S_v] state, stored with rows of S_k
++// contiguous (s[j*S_k + i] = S[i][j]). Per token: one decay, R delta updates, one read after the last update.
++template <typename T>
++static void ggml_compute_forward_gated_delta_product_t(
++        const ggml_compute_params * params,
++        ggml_tensor * dst) {
++    const ggml_tensor * src_q     = dst->src[0];
++    const ggml_tensor * src_k     = dst->src[1];
++    const ggml_tensor * src_v     = dst->src[2];
++    const ggml_tensor * src_g     = dst->src[3];
++    const ggml_tensor * src_beta  = dst->src[4];
++    const ggml_tensor * src_state = dst->src[5];
++
++    const int64_t S_k      = src_q->ne[0];
++    const int64_t H        = src_q->ne[1];
++    const int64_t n_tokens = src_q->ne[2];
++    const int64_t n_seqs   = src_q->ne[3];
++    const int64_t S_v      = src_v->ne[0];
++    const int64_t R        = ggml_get_op_params_i32(dst, 0);
++    GGML_ASSERT(R == src_v->ne[2]);
++
++    // per thread: the state, the delta and the converted k/q row
++    const int64_t per_thread = S_k*S_v + S_v + S_k;
++    GGML_ASSERT(params->wsize >= (params->nth*per_thread + CACHE_LINE_SIZE_F32)*sizeof(float));
++    float * s     = (float *) params->wdata + params->ith*per_thread + CACHE_LINE_SIZE_F32;
++    float * delta = s + S_k*S_v;
++    float * row   = delta + S_v;
++
++    float * out_base   = (float *) dst->data;
++    float * state_base = out_base + S_v*H*n_tokens*n_seqs;
++
++    const float scale = 1.0f/sqrtf((float) S_k);
++
++    const int64_t nr  = H*n_seqs;
++    const int64_t dr  = (nr + params->nth - 1)/params->nth;
++    const int64_t ir0 = dr*params->ith;
++    const int64_t ir1 = MIN(ir0 + dr, nr);
++
++    for (int64_t ir = ir0; ir < ir1; ++ir) {
++        const int64_t h = ir % H;
++        const int64_t b = ir / H;
++
++        for (int64_t j = 0; j < S_v; ++j) {
++            const char * s_in = (const char *) src_state->data + b*src_state->nb[3] + h*src_state->nb[2] + j*src_state->nb[1];
++            memcpy(s + j*S_k, s_in, S_k*sizeof(float));
++        }
++
++        for (int64_t t = 0; t < n_tokens; ++t) {
++            const float g_t = *(const float *) ((const char *) src_g->data + b*src_g->nb[3] + t*src_g->nb[2] + h*src_g->nb[1]);
++            ggml_vec_scale_f32(S_k*S_v, s, expf(g_t));
++
++            for (int64_t r = 0; r < R; ++r) {
++                const int64_t i = R*t + r;
++                const T * k_i = (const T *) ((const char *) src_k->data + b*src_k->nb[3] + i*src_k->nb[2] + h*src_k->nb[1]);
++                // the update stride nb[2] and the token stride nb[3] of v stay separate
++                const T * v_i = (const T *) ((const char *) src_v->data + (t + n_tokens*b)*src_v->nb[3] + r*src_v->nb[2] + h*src_v->nb[1]);
++                const float beta_i = *(const float *) ((const char *) src_beta->data + b*src_beta->nb[3] + i*src_beta->nb[2] + h*src_beta->nb[1]);
++
++                for (int64_t c = 0; c < S_k; ++c) {
++                    row[c] = type_conversion_table<T>::to_f32(k_i[c]);
++                }
++                // e = beta * (v - S^T k), then S += k e^T
++                for (int64_t j = 0; j < S_v; ++j) {
++                    float sum = 0.0f;
++                    ggml_vec_dot_f32(S_k, &sum, 0, s + j*S_k, 0, row, 0, 1);
++                    delta[j] = beta_i*(type_conversion_table<T>::to_f32(v_i[j]) - sum);
++                }
++                for (int64_t j = 0; j < S_v; ++j) {
++                    ggml_vec_mad_f32(S_k, s + j*S_k, row, delta[j]);
++                }
++            }
++
++            const T * q_t = (const T *) ((const char *) src_q->data + b*src_q->nb[3] + t*src_q->nb[2] + h*src_q->nb[1]);
++            for (int64_t c = 0; c < S_k; ++c) {
++                row[c] = type_conversion_table<T>::to_f32(q_t[c]);
++            }
++            float * out_t = out_base + ((b*n_tokens + t)*H + h)*S_v;
++            for (int64_t j = 0; j < S_v; ++j) {
++                float sum = 0.0f;
++                ggml_vec_dot_f32(S_k, &sum, 0, s + j*S_k, 0, row, 0, 1);
++                out_t[j] = sum*scale;
++            }
++        }
++
++        memcpy(state_base + (b*H + h)*S_k*S_v, s, S_k*S_v*sizeof(float));
++    }
++}
++
++void ggml_compute_forward_gated_delta_product(
++        const ggml_compute_params * params,
++        ggml_tensor * dst) {
++    switch (dst->src[0]->type) {
++        case GGML_TYPE_F32:
++            ggml_compute_forward_gated_delta_product_t<float>(params, dst);
++            break;
++        case GGML_TYPE_BF16:
++            ggml_compute_forward_gated_delta_product_t<ggml_bf16_t>(params, dst);
++            break;
++        default:
++            GGML_ABORT("fatal error");
++    }
++}
++
+ 
+ // ggml_compute_forward_dsv4_hc_comb
+ 
+diff --git a/ggml/src/ggml-cpu/ops.h b/ggml/src/ggml-cpu/ops.h
+index 22017df..1442b8d 100644
+--- a/ggml/src/ggml-cpu/ops.h
++++ b/ggml/src/ggml-cpu/ops.h
+@@ -104,6 +104,7 @@ void ggml_compute_forward_rwkv_wkv7(const struct ggml_compute_params * params, s
+ void ggml_compute_forward_solve_tri(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_gla(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_gated_delta_net(const struct ggml_compute_params * params, struct ggml_tensor * dst);
++void ggml_compute_forward_gated_delta_product(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_lightning_indexer(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_dsv4_hc_comb(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_dsv4_hc_pre(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
+index 2106526..0cdf352 100644
+--- a/ggml/src/ggml-cuda/gated_delta_net.cu
++++ b/ggml/src/ggml-cuda/gated_delta_net.cu
+@@ -660,3 +660,220 @@ void ggml_cuda_op_gated_delta_net_prologue(
+         ggml_cuda_gated_delta_net_prologue pro) {
+     ggml_cuda_op_gated_delta_net_impl(ctx, dst, &cache, &pro);
+ }
++
++// gated delta product (ggml_gated_delta_product): NemoChonk GDP with R Householder updates per token on a
++// rectangular [S_k = 128, S_v] state, without the R-fold token expansion and the S_v -> S_k padding.
++//
++// grid (H, n_seqs, S_v / gdp_warps), block (32, gdp_warps): warp w owns value column gdp_warps*blockIdx.z + w,
++// lane l holds the four state values of rows l + 32*j of that column. Every dot product is a lane-local partial
++// sum followed by a 5-stage shfl_xor all-reduce. No shared memory, no CTA barrier, no atomics. The state is read
++// once at entry and written once at exit (coalesced 128 B rows of S_k).
++constexpr int gdp_warps         = 4;
++constexpr int gdp_s_k           = 128;
++constexpr int gdp_rows_per_lane = gdp_s_k / WARP_SIZE;
++
++static __device__ __forceinline__ float gdp_to_f32(const float x) {
++    return x;
++}
++
++static __device__ __forceinline__ float gdp_to_f32(const nv_bfloat16 x) {
++    return __bfloat162float(x);
++}
++
++static __device__ __forceinline__ float gdp_warp_sum(float x) {
++#pragma unroll
++    for (int offset = WARP_SIZE/2; offset > 0; offset >>= 1) {
++        x += __shfl_xor_sync(0xffffffff, x, offset, WARP_SIZE);
++    }
++    return x;
++}
++
++// strides in elements; v keeps the update stride sv2 and the token stride sv3 separate
++struct gdp_cuda_args {
++    int64_t sq1, sq2, sq3;
++    int64_t sk1, sk2, sk3;
++    int64_t sv1, sv2, sv3;
++    int64_t sg1, sg2, sg3;
++    int64_t sb1, sb2, sb3;
++    int64_t ss1, ss2, ss3;
++    int     H;
++    int     S_v;
++    int     n_tokens;
++    float   scale;
++};
++
++template <typename T, int R>
++__global__ void __launch_bounds__(WARP_SIZE*gdp_warps)
++gated_delta_product_cuda(const T * __restrict__ q, const T * __restrict__ k, const T * __restrict__ v,
++        const float * __restrict__ g, const float * __restrict__ beta, const float * __restrict__ state_in,
++        float * __restrict__ dst, float * __restrict__ state_out, const gdp_cuda_args a) {
++    const int h    = blockIdx.x;
++    const int b    = blockIdx.y;
++    const int col  = blockIdx.z*gdp_warps + threadIdx.y;
++    const int lane = threadIdx.x;
++
++    if (col >= a.S_v) {
++        return;
++    }
++
++    ggml_cuda_pdl_sync();
++
++    const float * s_in = state_in + b*a.ss3 + h*a.ss2 + col*a.ss1;
++    float s[gdp_rows_per_lane];
++#pragma unroll
++    for (int j = 0; j < gdp_rows_per_lane; ++j) {
++        s[j] = s_in[lane + WARP_SIZE*j];
++    }
++
++    const T *     q_h = q    + b*a.sq3 + h*a.sq1;
++    const T *     k_h = k    + b*a.sk3 + h*a.sk1;
++    const T *     v_h = v    + (int64_t) b*a.n_tokens*a.sv3 + h*a.sv1 + col;
++    const float * g_h = g    + b*a.sg3 + h*a.sg1;
++    const float * b_h = beta + b*a.sb3 + h*a.sb1;
++    float *       o_h = dst  + ((int64_t) b*a.n_tokens*a.H + h)*a.S_v + col;
++
++    for (int t = 0; t < a.n_tokens; ++t) {
++        // one decay per real token, before update 0
++        const float decay = __shfl_sync(0xffffffff, lane == 0 ? expf(g_h[t*a.sg2]) : 0.0f, 0, WARP_SIZE);
++#pragma unroll
++        for (int j = 0; j < gdp_rows_per_lane; ++j) {
++            s[j] *= decay;
++        }
++
++#pragma unroll
++        for (int r = 0; r < R; ++r) {
++            const int64_t i   = (int64_t) R*t + r;
++            const T *     k_i = k_h + i*a.sk2;
++
++            float kr[gdp_rows_per_lane];
++            float dot = 0.0f;
++#pragma unroll
++            for (int j = 0; j < gdp_rows_per_lane; ++j) {
++                kr[j] = gdp_to_f32(k_i[lane + WARP_SIZE*j]);
++                dot   = fmaf(s[j], kr[j], dot);
++            }
++            dot = gdp_warp_sum(dot);
++
++            float vb[2] = { 0.0f, 0.0f };
++            if (lane == 0) {
++                vb[0] = gdp_to_f32(v_h[t*a.sv3 + r*a.sv2]);
++                vb[1] = b_h[i*a.sb2];
++            }
++            const float v_val = __shfl_sync(0xffffffff, vb[0], 0, WARP_SIZE);
++            const float b_val = __shfl_sync(0xffffffff, vb[1], 0, WARP_SIZE);
++
++            // e = beta*(v - S^T k), S += k e^T
++            const float e = b_val*(v_val - dot);
++#pragma unroll
++            for (int j = 0; j < gdp_rows_per_lane; ++j) {
++                s[j] = fmaf(kr[j], e, s[j]);
++            }
++        }
++
++        // one read per real token, after update R - 1
++        const T * q_t = q_h + t*a.sq2;
++        float dot = 0.0f;
++#pragma unroll
++        for (int j = 0; j < gdp_rows_per_lane; ++j) {
++            dot = fmaf(s[j], gdp_to_f32(q_t[lane + WARP_SIZE*j]), dot);
++        }
++        dot = gdp_warp_sum(dot);
++        if (lane == 0) {
++            o_h[(int64_t) t*a.H*a.S_v] = dot*a.scale;
++        }
++    }
++
++    float * s_out = state_out + (((int64_t) b*a.H + h)*a.S_v + col)*gdp_s_k;
++#pragma unroll
++    for (int j = 0; j < gdp_rows_per_lane; ++j) {
++        s_out[lane + WARP_SIZE*j] = s[j];
++    }
++}
++
++bool ggml_cuda_gated_delta_product_supported(const ggml_tensor * op) {
++#if defined(GGML_USE_HIP)
++    // the kernel uses full 0xffffffff shuffle masks on 32-lane warps
++    GGML_UNUSED(op);
++    return false;
++#else
++    static_assert(WARP_SIZE == 32, "gated_delta_product_cuda needs 32-lane warps");
++    const ggml_tensor * q     = op->src[0];
++    const ggml_tensor * k     = op->src[1];
++    const ggml_tensor * v     = op->src[2];
++    const ggml_tensor * g     = op->src[3];
++    const ggml_tensor * beta  = op->src[4];
++    const ggml_tensor * state = op->src[5];
++    if (!(q->type == GGML_TYPE_F32 || q->type == GGML_TYPE_BF16) || k->type != q->type || v->type != q->type ||
++            g->type != GGML_TYPE_F32 || beta->type != GGML_TYPE_F32 || state->type != GGML_TYPE_F32) {
++        return false;
++    }
++    // the kernel indexes every tensor in elements
++    const auto strides_ok = [](const ggml_tensor * t, size_t size) {
++        return t->nb[1] % size == 0 && t->nb[2] % size == 0 && t->nb[3] % size == 0;
++    };
++    const size_t ts = ggml_type_size(q->type);
++    // the kernel is specialized for S_k = 128 and R = 3 on one 32-lane warp per column; grid (H, B, S_v/4)
++    return q->ne[0] == gdp_s_k && ggml_get_op_params_i32(op, 0) == 3 &&
++        v->ne[0] > 0 && v->ne[0] % gdp_warps == 0 && v->ne[0]/gdp_warps <= 65535 &&
++        q->ne[1] > 0 && q->ne[1] <= 65535 && q->ne[3] > 0 && q->ne[3] <= 65535 && q->ne[2] <= INT_MAX &&
++        state->nb[0] == sizeof(float) &&
++        strides_ok(q, ts) && strides_ok(k, ts) && strides_ok(v, ts) &&
++        strides_ok(g, sizeof(float)) && strides_ok(beta, sizeof(float)) && strides_ok(state, sizeof(float));
++#endif // defined(GGML_USE_HIP)
++}
++
++template <typename T>
++static void ggml_cuda_op_gated_delta_product_t(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * src_q     = dst->src[0];
++    const ggml_tensor * src_k     = dst->src[1];
++    const ggml_tensor * src_v     = dst->src[2];
++    const ggml_tensor * src_g     = dst->src[3];
++    const ggml_tensor * src_beta  = dst->src[4];
++    const ggml_tensor * src_state = dst->src[5];
++
++    const int64_t S_k      = src_q->ne[0];
++    const int64_t H        = src_q->ne[1];
++    const int64_t n_tokens = src_q->ne[2];
++    const int64_t n_seqs   = src_q->ne[3];
++    const int64_t S_v      = src_v->ne[0];
++
++    GGML_ASSERT(ggml_cuda_gated_delta_product_supported(dst));
++    GGML_ASSERT(src_v->nb[1] % sizeof(T) == 0 && src_v->nb[2] % sizeof(T) == 0 && src_v->nb[3] % sizeof(T) == 0);
++    GGML_ASSERT(src_state->nb[1] % sizeof(float) == 0 && src_state->nb[2] % sizeof(float) == 0 && src_state->nb[3] % sizeof(float) == 0);
++
++    gdp_cuda_args a;
++    a.sq1 = src_q->nb[1]/sizeof(T);        a.sq2 = src_q->nb[2]/sizeof(T);        a.sq3 = src_q->nb[3]/sizeof(T);
++    a.sk1 = src_k->nb[1]/sizeof(T);        a.sk2 = src_k->nb[2]/sizeof(T);        a.sk3 = src_k->nb[3]/sizeof(T);
++    a.sv1 = src_v->nb[1]/sizeof(T);        a.sv2 = src_v->nb[2]/sizeof(T);        a.sv3 = src_v->nb[3]/sizeof(T);
++    a.sg1 = src_g->nb[1]/sizeof(float);    a.sg2 = src_g->nb[2]/sizeof(float);    a.sg3 = src_g->nb[3]/sizeof(float);
++    a.sb1 = src_beta->nb[1]/sizeof(float); a.sb2 = src_beta->nb[2]/sizeof(float); a.sb3 = src_beta->nb[3]/sizeof(float);
++    a.ss1 = src_state->nb[1]/sizeof(float); a.ss2 = src_state->nb[2]/sizeof(float); a.ss3 = src_state->nb[3]/sizeof(float);
++    a.H        = (int) H;
++    a.S_v      = (int) S_v;
++    a.n_tokens = (int) n_tokens;
++    a.scale    = 1.0f/sqrtf((float) S_k);
++
++    float * dst_d   = (float *) dst->data;
++    float * state_d = dst_d + S_v*H*n_tokens*n_seqs;
++
++    const dim3 grid_dims(H, n_seqs, (S_v + gdp_warps - 1)/gdp_warps);
++    const dim3 block_dims(WARP_SIZE, gdp_warps, 1);
++    const ggml_cuda_kernel_launch_params launch_params(grid_dims, block_dims, 0, ctx.stream());
++    ggml_cuda_kernel_launch(gated_delta_product_cuda<T, 3>, launch_params,
++        (const T *) src_q->data, (const T *) src_k->data, (const T *) src_v->data,
++        (const float *) src_g->data, (const float *) src_beta->data, (const float *) src_state->data,
++        dst_d, state_d, a);
++}
++
++void ggml_cuda_op_gated_delta_product(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    switch (dst->src[0]->type) {
++        case GGML_TYPE_F32:
++            ggml_cuda_op_gated_delta_product_t<float>(ctx, dst);
++            break;
++        case GGML_TYPE_BF16:
++            ggml_cuda_op_gated_delta_product_t<nv_bfloat16>(ctx, dst);
++            break;
++        default:
++            GGML_ABORT("unsupported type %s", ggml_type_name(dst->src[0]->type));
++    }
++}
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cuh b/ggml/src/ggml-cuda/gated_delta_net.cuh
+index 6104e8c..0efe336 100644
+--- a/ggml/src/ggml-cuda/gated_delta_net.cuh
++++ b/ggml/src/ggml-cuda/gated_delta_net.cuh
+@@ -40,3 +40,7 @@ bool ggml_cuda_gated_delta_net_prologue_supported(int device, const ggml_tensor
+ void ggml_cuda_op_gated_delta_net_prologue(ggml_backend_cuda_context & ctx, ggml_tensor * dst,
+                                            ggml_cuda_gated_delta_net_fused_cache cache,
+                                            ggml_cuda_gated_delta_net_prologue pro);
++
++// ggml_gated_delta_product: S_k = 128, R = 3, F32 or BF16 q/k/v (see gated_delta_product_cuda)
++bool ggml_cuda_gated_delta_product_supported(const ggml_tensor * op);
++void ggml_cuda_op_gated_delta_product(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index dae89f5..b83e601 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -2271,6 +2271,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+         case GGML_OP_GATED_DELTA_NET:
+             ggml_cuda_op_gated_delta_net(ctx, dst);
+             break;
++        case GGML_OP_GATED_DELTA_PRODUCT:
++            ggml_cuda_op_gated_delta_product(ctx, dst);
++            break;
+         case GGML_OP_DSV4_HC_COMB:
+             ggml_cuda_op_dsv4_hc_comb(ctx, dst);
+             break;
+@@ -4060,6 +4063,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+             return true;
+         case GGML_OP_GATED_DELTA_NET:
+             return ggml_are_same_stride(op->src[0], op->src[1]);
++        case GGML_OP_GATED_DELTA_PRODUCT:
++            return ggml_cuda_gated_delta_product_supported(op);
+         case GGML_OP_DSV4_HC_COMB:
+             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+                 op->src[2]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index 741da34..b0997a2 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -1128,9 +1128,11 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "SLEEP",
+ 
+     "SIGMOID_BACK",
++
++    "GATED_DELTA_PRODUCT",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+ 
+ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "none",
+@@ -1245,9 +1247,11 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "sleep(x)",
+ 
+     "sigmoid_back(x)",
++
++    "gated_delta_product(q, k, v, g, beta, s)",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+ 
+ static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
+ 
+@@ -6680,6 +6684,58 @@ struct ggml_tensor * ggml_gated_delta_net(
+     return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, NULL, NULL, NULL, NULL, K, false);
+ }
+ 
++// ggml_gated_delta_product
++
++struct ggml_tensor * ggml_gated_delta_product(
++        struct ggml_context * ctx,
++        struct ggml_tensor  * q,
++        struct ggml_tensor  * k,
++        struct ggml_tensor  * v,
++        struct ggml_tensor  * g,
++        struct ggml_tensor  * beta,
++        struct ggml_tensor  * state) {
++    GGML_ASSERT(q->type == GGML_TYPE_F32 || q->type == GGML_TYPE_BF16);
++    GGML_ASSERT(k->type == q->type && v->type == q->type);
++    GGML_ASSERT(g->type == GGML_TYPE_F32 && beta->type == GGML_TYPE_F32 && state->type == GGML_TYPE_F32);
++
++    const int64_t S_k      = q->ne[0];
++    const int64_t H        = q->ne[1];
++    const int64_t n_tokens = q->ne[2];
++    const int64_t n_seqs   = q->ne[3];
++    const int64_t S_v      = v->ne[0];
++    const int64_t R        = v->ne[2];
++
++    GGML_ASSERT(R >= 1);
++    GGML_ASSERT(k->ne[0] == S_k && k->ne[1] == H && k->ne[2] == R*n_tokens && k->ne[3] == n_seqs);
++    GGML_ASSERT(v->ne[1] == H && v->ne[3] == n_tokens*n_seqs);
++    GGML_ASSERT(g->ne[0] == 1 && g->ne[1] == H && g->ne[2] == n_tokens && g->ne[3] == n_seqs);
++    GGML_ASSERT(beta->ne[0] == 1 && beta->ne[1] == H && beta->ne[2] == R*n_tokens && beta->ne[3] == n_seqs);
++    GGML_ASSERT(state->ne[0] == S_k && state->ne[1] == S_v && state->ne[2] == H && state->ne[3] == n_seqs);
++
++    // rows are contiguous; v keeps its own update and token strides (a merged R*T reshape of the NemoChonk
++    // value view would cross into the next token's channels)
++    GGML_ASSERT(q->nb[0] == ggml_type_size(q->type) && k->nb[0] == ggml_type_size(k->type) && v->nb[0] == ggml_type_size(v->type));
++    GGML_ASSERT(ggml_is_contiguous_rows(q) && ggml_is_contiguous_rows(k));
++    GGML_ASSERT(ggml_is_contiguous(g) && ggml_is_contiguous(beta));
++    GGML_ASSERT(state->nb[0] == sizeof(float));
++    GGML_ASSERT(v->nb[1] >= S_v*v->nb[0] && v->nb[2] >= H*v->nb[1] && v->nb[3] >= R*v->nb[2]);
++
++    const int64_t ne[4] = { S_v*H, n_tokens*n_seqs + S_k*n_seqs, 1, 1 };
++    struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
++
++    ggml_set_op_params_i32(result, 0, (int32_t) R);
++
++    result->op     = GGML_OP_GATED_DELTA_PRODUCT;
++    result->src[0] = q;
++    result->src[1] = k;
++    result->src[2] = v;
++    result->src[3] = g;
++    result->src[4] = beta;
++    result->src[5] = state;
++
++    return result;
++}
++
+ // ggml_lightning_indexer
+ 
+ struct ggml_tensor * ggml_lightning_indexer(
+diff --git a/src/llama-hparams.cpp b/src/llama-hparams.cpp
+index e433748..69efec7 100644
+--- a/src/llama-hparams.cpp
++++ b/src/llama-hparams.cpp
+@@ -278,7 +278,8 @@ uint32_t llama_hparams::n_embd_s() const {
+     }
+ 
+     if (ssm_householder_count) {
+-        return ssm_d_state * ssm_d_state * ssm_n_group;
++        // the compact state is only read by the rectangular delta-product op (see ggml_gated_delta_product)
++        return ssm_gdp_compact_state ? ssm_d_state * ssm_d_inner : ssm_d_state * ssm_d_state * ssm_n_group;
+     }
+ 
+     // corresponds to Mamba's ssm_states size
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index fcaef3f..41b7a50 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -216,6 +216,7 @@ struct llama_hparams {
+     uint32_t ssm_dt_rank = 0;
+     uint32_t ssm_n_group = 0;
+     uint32_t ssm_householder_count = 0;
++    bool     ssm_gdp_compact_state = false; // delta product: [d_state, d_inner/n_group] state per head instead of square
+     float    ssm_decay_min = 0.0f;
+     float    ssm_norm_eps = 0.0f; // 0 = use f_norm_rms_eps
+ 
+diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
+index 6778ce9..167c3e0 100644
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -2,6 +2,26 @@
+ #include "llama-memory-hybrid-idx.h"
+ #include "llama-memory-recurrent.h"
+ 
++#include <cstdlib>
++#include <cstring>
++
++// LLAMA_NEMOCHONK_GDP3: unset or 0 keeps the padded square delta-net graph (the correctness oracle), 1 runs the
++// rectangular delta product (ggml_gated_delta_product) on the square state rows, compact also stores the
++// [d_state, 64] state of a head (24 MiB instead of 48 MiB for 32 mixers with 24 heads, per sequence)
++enum nemochonk_gdp_mode {
++    NEMOCHONK_GDP_PADDED,
++    NEMOCHONK_GDP_NATIVE,
++    NEMOCHONK_GDP_COMPACT,
++};
++
++static nemochonk_gdp_mode nemochonk_gdp_mode_from_env() {
++    const char * env = getenv("LLAMA_NEMOCHONK_GDP3");
++    if (env == nullptr || *env == '\0' || strcmp(env, "0") == 0) {
++        return NEMOCHONK_GDP_PADDED;
++    }
++    return strcmp(env, "compact") == 0 ? NEMOCHONK_GDP_COMPACT : NEMOCHONK_GDP_NATIVE;
++}
++
+ void llama_model_nemochonk::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,  hparams.f_norm_rms_eps);
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_EPS,      hparams.f_norm_eps);
+@@ -23,6 +43,7 @@ void llama_model_nemochonk::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all);
+ 
+     hparams.ssm_householder_count = 3;
++    hparams.ssm_gdp_compact_state = nemochonk_gdp_mode_from_env() == NEMOCHONK_GDP_COMPACT;
+     hparams.relu_clamp            = 16.0f;
+ 
+     std::string bias;
+@@ -382,22 +403,56 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp,
+         g = ggml_clamp(ctx0, g, hparams.ssm_decay_min, 0.0f);
+     }
+ 
+-    // decay on the first update, read on the last one
+-    q = ggml_pad_ext(ctx0, q, 0, 0, 0, 0, r - 1, 0, 0, 0);
+-    g = ggml_pad(ctx0, ggml_reshape_3d(ctx0, g, h, 1, n_tokens), 0, r - 1, 0, 0);
+-
+-    // the delta-net kernel expects a square state
+-    value = ggml_pad(ctx0, value, d - v, 0, 0, 0);
+     auto * states = inp->mctx->get_s_l(il);
+-    auto * state = ggml_reshape_4d(ctx0, build_rs(inp, states, hparams.n_embd_s(), s), d, d, h, s);
+-    auto * out = build_recurrent_attn(inp, states,
+-            ggml_reshape_4d(ctx0, q,     d, h, t*r, s),
+-            ggml_reshape_4d(ctx0, k,     d, h, t*r, s),
+-            ggml_reshape_4d(ctx0, value, d, h, t*r, s),
+-            ggml_reshape_4d(ctx0, g,     1, h, t*r, s),
+-            ggml_reshape_4d(ctx0, beta,  1, h, t*r, s), state, il);
+-    out = ggml_view_3d(ctx0, out, v, h, n_tokens, out->nb[1], r*out->nb[2], (r - 1)*out->nb[2]);
+-    out = ggml_cont_2d(ctx0, out, v*h, n_tokens);
++
++    // rectangular delta product: one decay, r updates and one read per real token on a [d, v] state, without the
++    // r-fold token expansion and the v -> d padding. value keeps its update and token strides. Replay, rollback
++    // snapshots and non-F32 states keep the padded graph
++    const bool native = (hparams.ssm_gdp_compact_state || nemochonk_gdp_mode_from_env() != NEMOCHONK_GDP_PADDED) &&
++        !cparams.rs_replay && cparams.n_rs_seq == 0 && states->type == GGML_TYPE_F32;
++    if (hparams.ssm_gdp_compact_state && !native) {
++        GGML_ABORT("LLAMA_NEMOCHONK_GDP3=compact needs the rectangular delta product: no rs replay, F32 states");
++    }
++
++    ggml_tensor * out;
++    if (native) {
++        // the [d, v] part of each head of a square state row, or the whole compact row
++        const int64_t cols = hparams.ssm_gdp_compact_state ? v : d;
++        const size_t  esz  = ggml_element_size(states);
++        auto * rows  = build_rs(inp, states, hparams.n_embd_s(), s);
++        auto * state = ggml_view_4d(ctx0, rows, d, v, h, s, d*esz, d*cols*esz, rows->nb[1], 0);
++        auto * res   = ggml_gated_delta_product(ctx0,
++                ggml_reshape_4d(ctx0, q,    d, h, t,   s),
++                ggml_reshape_4d(ctx0, k,    d, h, r*t, s),
++                value,
++                ggml_reshape_4d(ctx0, g,    1, h, t,   s),
++                ggml_reshape_4d(ctx0, beta, 1, h, r*t, s), state);
++        cb(res, "gdp_out", il);
++
++        const size_t fsz = sizeof(float);
++        auto * new_state = ggml_view_4d(ctx0, res, d, v, h, s, d*fsz, d*v*fsz, d*v*h*fsz, v*h*n_tokens*fsz);
++        auto * state_dst = ggml_view_4d(ctx0, states, d, v, h, s, d*esz, d*cols*esz, states->nb[1],
++                inp->mctx->get_head()*states->nb[1]);
++        ggml_build_forward_expand(gf, ggml_cpy(ctx0, new_state, state_dst));
++
++        out = ggml_view_2d(ctx0, res, v*h, n_tokens, res->nb[1], 0);
++    } else {
++        // decay on the first update, read on the last one
++        q = ggml_pad_ext(ctx0, q, 0, 0, 0, 0, r - 1, 0, 0, 0);
++        g = ggml_pad(ctx0, ggml_reshape_3d(ctx0, g, h, 1, n_tokens), 0, r - 1, 0, 0);
++
++        // the delta-net kernel expects a square state
++        value = ggml_pad(ctx0, value, d - v, 0, 0, 0);
++        auto * state = ggml_reshape_4d(ctx0, build_rs(inp, states, hparams.n_embd_s(), s), d, d, h, s);
++        out = build_recurrent_attn(inp, states,
++                ggml_reshape_4d(ctx0, q,     d, h, t*r, s),
++                ggml_reshape_4d(ctx0, k,     d, h, t*r, s),
++                ggml_reshape_4d(ctx0, value, d, h, t*r, s),
++                ggml_reshape_4d(ctx0, g,     1, h, t*r, s),
++                ggml_reshape_4d(ctx0, beta,  1, h, t*r, s), state, il);
++        out = ggml_view_3d(ctx0, out, v, h, n_tokens, out->nb[1], r*out->nb[2], (r - 1)*out->nb[2]);
++        out = ggml_cont_2d(ctx0, out, v*h, n_tokens);
++    }
+     out = ggml_mul(ctx0, out, ggml_silu(ctx0, build_lora_mm(l.wg, x)));
+     out = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, out, v, h, n_tokens), hparams.f_norm_rms_eps);
+     out = ggml_mul(ctx0, ggml_reshape_2d(ctx0, out, v*h, n_tokens), l.ssm_norm);
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 5a621e9..c575974 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -6377,6 +6377,88 @@ struct test_gated_delta_net : public test_case {
+     }
+ };
+ 
++// GGML_OP_GATED_DELTA_PRODUCT (ggml_gated_delta_product): the NemoChonk layout, q, k and v read through views of one
++// conv output with the value view kept strided (separate update and token strides), optionally a square state row
++struct test_gated_delta_product : public test_case {
++    const ggml_type type_qkv;
++    const int64_t   head_count;
++    const int64_t   n_seq_tokens;
++    const int64_t   n_seqs;
++    const bool      square_state;
++
++    static constexpr int64_t S_k = 128;
++    static constexpr int64_t S_v = 64;
++    static constexpr int64_t R   = 3;
++
++    std::string vars() override {
++        return VARS_TO_STR5(type_qkv, head_count, n_seq_tokens, n_seqs, square_state);
++    }
++
++    test_gated_delta_product(ggml_type type_qkv = GGML_TYPE_F32, int64_t head_count = 24, int64_t n_seq_tokens = 1,
++            int64_t n_seqs = 1, bool square_state = true)
++        : type_qkv(type_qkv), head_count(head_count), n_seq_tokens(n_seq_tokens), n_seqs(n_seqs), square_state(square_state) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        const int64_t H  = head_count;
++        const int64_t TB = n_seq_tokens*n_seqs;
++        const int64_t channels = H*S_k*(1 + R) + S_v*H*R;
++
++        ggml_tensor * mixed = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, channels, TB);
++        ggml_set_name(mixed, "mixed");
++        auto part = [&](ggml_tensor * src, int64_t offset, int64_t width, int64_t steps) {
++            return ggml_view_4d(ctx, src, width, H, steps, TB, width*src->nb[0], width*H*src->nb[0], src->nb[1], offset*src->nb[0]);
++        };
++        // the L2 norm of the model (build_gdn_l2_norm), on the strided views
++        auto l2 = [&](ggml_tensor * x) { return ggml_scale(ctx, ggml_rms_norm(ctx, x, 1e-6f/S_k), 1.0f/sqrtf((float) S_k)); };
++        ggml_tensor * q = l2(part(mixed, 0,     S_k, 1));
++        ggml_tensor * k = l2(part(mixed, H*S_k, S_k, R));
++        ggml_tensor * src_v = mixed;
++        if (type_qkv != GGML_TYPE_F32) {
++            q     = ggml_cast(ctx, q, type_qkv);
++            k     = ggml_cast(ctx, k, type_qkv);
++            src_v = ggml_cast(ctx, mixed, type_qkv);
++        }
++        ggml_tensor * v = part(src_v, H*S_k*(1 + R), S_v, R);
++
++        ggml_tensor * g    = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, H, n_seq_tokens, n_seqs);
++        ggml_tensor * beta = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, H, R*n_seq_tokens, n_seqs);
++        ggml_set_name(g,    "g");
++        ggml_set_name(beta, "beta");
++
++        ggml_tensor * state;
++        if (square_state) {
++            ggml_tensor * rows = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, S_k, S_k, H, n_seqs);
++            ggml_set_name(rows, "state");
++            state = ggml_view_4d(ctx, rows, S_k, S_v, H, n_seqs, rows->nb[1], rows->nb[2], rows->nb[3], 0);
++        } else {
++            state = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, S_k, S_v, H, n_seqs);
++            ggml_set_name(state, "state");
++        }
++
++        return ggml_gated_delta_product(ctx,
++                ggml_reshape_4d(ctx, q, S_k, H, n_seq_tokens, n_seqs),
++                ggml_reshape_4d(ctx, k, S_k, H, R*n_seq_tokens, n_seqs),
++                v, g, beta, state);
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            if (ggml_is_view_op(t->op)) { continue; }
++            if (strcmp(t->name, "g") == 0) {
++                // exp(mean(g)) ~ 0.975 per token, so the initial state still weighs ~0.65 at T=17 and ~0.0016 at T=257 in the
++                // late outputs and the final state (g in [-5, 0] left ~1e-19 there; only the first outputs saw the state)
++                init_tensor_uniform(t, -0.05f, 0.0f);
++            } else if (strcmp(t->name, "beta") == 0) {
++                init_tensor_uniform(t, 0.0f, 1.0f);
++            } else if (strcmp(t->name, "state") == 0) {
++                init_tensor_uniform(t, -0.1f, 0.1f);
++            } else {
++                init_tensor_uniform(t);
++            }
++        }
++    }
++};
++
+ // GGML_OP_GATED_DELTA_NET with a replay of pending tokens (ggml_gated_delta_net_replay)
+ struct test_gated_delta_net_replay : public test_case {
+     const int64_t head_count; // k heads
+@@ -17798,6 +17880,25 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_moe_reduce(2048, 8, 128, false, false, false, GGML_TYPE_BF16));
+     test_cases.emplace_back(new test_moe_reduce(2048, 8, 128, false, true,  false, GGML_TYPE_BF16));
+ 
++    // NemoChonk rectangular delta product: decode, short and odd prefill, two sequences, square or compact state, BF16 q/k/v
++    for (ggml_type type_qkv : { GGML_TYPE_F32, GGML_TYPE_BF16 }) {
++        for (int64_t n_seq_tokens : { 1, 4, 17 }) {
++            for (int64_t n_seqs : { 1, 2 }) {
++                test_cases.emplace_back(new test_gated_delta_product(type_qkv, 24, n_seq_tokens, n_seqs, true));
++            }
++        }
++    }
++    // compact state: T=1 reads the initial state through the compact stride with nothing else to hide behind (F32 and
++    // BF16 q/k/v, one and two sequences), T=17 keeps its weight, T=4096 is the long horizon
++    for (ggml_type type_qkv : { GGML_TYPE_F32, GGML_TYPE_BF16 }) {
++        for (int64_t n_seqs : { 1, 2 }) {
++            test_cases.emplace_back(new test_gated_delta_product(type_qkv, 24, 1, n_seqs, false));
++        }
++    }
++    test_cases.emplace_back(new test_gated_delta_product(GGML_TYPE_F32, 24, 17, 2, false));
++    test_cases.emplace_back(new test_gated_delta_product(GGML_TYPE_F32, 4, 257, 1, true));
++    test_cases.emplace_back(new test_gated_delta_product(GGML_TYPE_F32, 4, 4096, 1, false));
++
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128, 1, 1));
+     // BF16 q, k, v: one token at a time and the chunked kernel (both with a strided v), KDA, replay (KDA too) with both
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 64, 4, 2, 2, true, false, false, false, false, false, -20.0f, GGML_TYPE_BF16));
+@@ -18769,6 +18870,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+     test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {128, 16, 2, 3}, 2));
+     test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {64, 16, 2, 3}, 3));
+ 
++    // GATED_DELTA_PRODUCT: NemoChonk shape (24 heads, S_k=128, S_v=64, R=3), decode and prefill, compact and square state
++    for (int64_t n_seq_tokens : { 1, 4, 64, 512, 4096 }) {
++        test_cases.emplace_back(new test_gated_delta_product(GGML_TYPE_F32, 24, n_seq_tokens, 1, false));
++    }
++    for (int64_t n_seq_tokens : { 1, 512 }) {
++        test_cases.emplace_back(new test_gated_delta_product(GGML_TYPE_F32, 24, n_seq_tokens, 1, true));
++    }
++    test_cases.emplace_back(new test_gated_delta_product(GGML_TYPE_BF16, 24, 1, 1, false));
++    test_cases.emplace_back(new test_gated_delta_product(GGML_TYPE_BF16, 24, 512, 1, false));
++
+     // GATED_DELTA_NET: realistic model configurations
+     // TG: n_seq_tokens=1 (autoregressive)
+     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128, 1, 1));   // Qwen3.5-like: 32 heads, d=128

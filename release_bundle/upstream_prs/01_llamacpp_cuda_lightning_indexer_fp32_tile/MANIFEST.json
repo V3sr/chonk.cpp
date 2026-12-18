@@ -1,0 +1,20 @@
+{
+  "slug": "01_llamacpp_cuda_lightning_indexer_fp32_tile",
+  "target_repo": "ggml-org/llama.cpp",
+  "target_branch": "master",
+  "verified_base_commit": "9f7ebbcb92adac5dda02cd4ed6d92e3d796f4567",
+  "patch_file": "01_cuda_lightning_indexer_fp32_tile.patch",
+  "patch_sha256": "da10a24f5c8dd6816d6edc7e8717170cdd2370ba2020454e2922a251f1ca46ee",
+  "git_apply_check": "PASS (clean apply + --index --check + --whitespace=error on 9f7ebbc)",
+  "stacking": "standalone",
+  "depends_on": [],
+  "touched_files": [
+    "ggml/src/ggml-cuda/lightning-indexer.cu",
+    "src/models/nemochonk.cpp"
+  ],
+  "additions": 36,
+  "deletions": 18,
+  "upstream_overlap_check": "No duplicate open or merged PR. #35078 is Vulkan BK=32 only; #35028 and #35052 did not modify lightning-indexer.cu.",
+  "recommendation": "Open Day-0",
+  "source_raw_bundle": "pr2_llamacpp_dsa_topk_cuda8k"
+}

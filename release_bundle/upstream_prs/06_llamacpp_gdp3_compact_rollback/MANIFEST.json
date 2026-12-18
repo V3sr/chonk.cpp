@@ -1,0 +1,28 @@
+{
+  "slug": "06_llamacpp_gdp3_compact_rollback",
+  "target_repo": "ggml-org/llama.cpp",
+  "target_branch": "master",
+  "verified_base_commit": "9f7ebbcb92adac5dda02cd4ed6d92e3d796f4567 + 05_llamacpp_gdp3_native_op",
+  "patch_file": "06_ggml_nemochonk_gdp3_compact_rollback.patch",
+  "patch_sha256": "8bdf7bf0e43f08d610f9c2907d162119eb09c3a46dde3729317716f3811c5798",
+  "git_apply_check": "PASS (clean apply + --index --check + --whitespace=error stacked on 9f7ebbc + 05; also applies cleanly with 01..05)",
+  "stacking": "stacked",
+  "depends_on": [
+    "05_llamacpp_gdp3_native_op"
+  ],
+  "touched_files": [
+    "ggml/include/ggml.h",
+    "ggml/src/ggml-cpu/ops.cpp",
+    "ggml/src/ggml-cuda/gated_delta_net.cu",
+    "ggml/src/ggml.c",
+    "src/llama-arch.cpp",
+    "src/llama-context.cpp",
+    "src/models/nemochonk.cpp",
+    "tests/test-backend-ops.cpp"
+  ],
+  "additions": 74,
+  "deletions": 28,
+  "upstream_overlap_check": "Touches src/llama-arch.cpp and src/llama-context.cpp alongside open PR #35025 (recurrent replay for padded square GDN). Complementary functionally; wait for 05 to merge and rebase onto #35025 if #35025 lands first.",
+  "recommendation": "Stacked (after 05)",
+  "source_raw_bundle": "pr5_llamacpp_gdp3_rollback_and_p0_overlaps (split from GDP3 rollback hunks; FILL_CTAS and BORROW=0 excluded)"
+}

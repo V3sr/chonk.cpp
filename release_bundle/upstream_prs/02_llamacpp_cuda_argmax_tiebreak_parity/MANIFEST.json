@@ -1,0 +1,19 @@
+{
+  "slug": "02_llamacpp_cuda_argmax_tiebreak_parity",
+  "target_repo": "ggml-org/llama.cpp",
+  "target_branch": "master",
+  "verified_base_commit": "9f7ebbcb92adac5dda02cd4ed6d92e3d796f4567",
+  "patch_file": "02_cuda_argmax_tiebreak_parity.patch",
+  "patch_sha256": "2d218b8944df2f7055adea57c5afc9d9dd0a235dcb48973e491310646c8faf86",
+  "git_apply_check": "PASS (clean apply + --index --check + --whitespace=error on 9f7ebbc)",
+  "stacking": "standalone",
+  "depends_on": [],
+  "touched_files": [
+    "ggml/src/ggml-cuda/argmax.cu"
+  ],
+  "additions": 5,
+  "deletions": 3,
+  "upstream_overlap_check": "No duplicate open or merged PR. #26812 splits argmax across tiles for performance and does not address tie-breaking or leading-NaN parity.",
+  "recommendation": "Open Day-0",
+  "source_raw_bundle": "pr5_llamacpp_gdp3_rollback_and_p0_overlaps (split from argmax.cu hunk)"
+}

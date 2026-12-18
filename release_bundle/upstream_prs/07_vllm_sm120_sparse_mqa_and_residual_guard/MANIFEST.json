@@ -1,0 +1,22 @@
+{
+  "slug": "07_vllm_sm120_sparse_mqa_and_residual_guard",
+  "target_repo": "vllm-project/vllm",
+  "target_branch": "main (after #75326 merges)",
+  "verified_base_commit": "b4ba5f85324f7a54149b031723a347f2f3c0199f (PR #75326 head)",
+  "patch_file": "07_vllm_sm120_sparse_mqa_and_residual_guard.patch",
+  "patch_sha256": "1699ae73a22639e79abd109589833a51ae0e812c19cc45661094e59b46553fdc",
+  "git_apply_check": "PASS (clean apply + --index --check + --whitespace=error + ast.parse on vllm#75326@b4ba5f8532; N/A on vllm main bf26f0df because #75326 is unmerged)",
+  "stacking": "stacked",
+  "depends_on": [
+    "vllm-project/vllm#75326"
+  ],
+  "touched_files": [
+    "vllm/models/mistral/mistral_large5/nvidia/all_reduce_wide_residual.py",
+    "vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py"
+  ],
+  "additions": 3,
+  "deletions": 2,
+  "upstream_overlap_check": "vllm#75326 is OPEN (unmerged, head b4ba5f8532). Commit 228b28c432 deleted mxfp4_routed_experts.py and routed experts through the standard MXFP4 oracle, obsoleting 2 of 4 hunks from legacy pr3. @mgalexander posted the 1-line sparse_mqa.py diff on #75326 at 2026-12-18T02:51:50Z; our second hunk guards TP2+ SM12x in all_reduce_wide_residual.py.",
+  "recommendation": "Stacked / Hold (wait on vllm#75326 merge + live G4 receipt)",
+  "source_raw_bundle": "pr3_vllm_sm120_humming_tanh16 (rebased onto live vllm#75326@b4ba5f8532)"
+}

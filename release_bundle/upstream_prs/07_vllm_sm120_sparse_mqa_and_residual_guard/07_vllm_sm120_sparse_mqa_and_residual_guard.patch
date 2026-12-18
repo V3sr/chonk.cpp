@@ -1,0 +1,27 @@
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/all_reduce_wide_residual.py b/vllm/models/mistral/mistral_large5/nvidia/all_reduce_wide_residual.py
+index 420aadb..80a4972 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/all_reduce_wide_residual.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/all_reduce_wide_residual.py
+@@ -147,7 +147,8 @@ def is_fused_allreduce_wide_residual_enabled(
+         return False
+     if not torch.cuda.is_available():
+         return False
+-    if torch.cuda.get_device_capability()[0] < 10:
++    # SM12x uses the ordinary all-reduce and Triton residual path.
++    if not current_platform.is_device_capability_family(100):
+         return False
+     return _cutedsl_deps_available()
+ 
+diff --git a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
+index f254be4..e978566 100644
+--- a/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
++++ b/vllm/models/mistral/mistral_large5/nvidia/sparse_mqa.py
+@@ -225,7 +225,7 @@ class MistralSparseMQABackend(AttentionBackend):
+ 
+     @classmethod
+     def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
+-        return capability.major in (9, 10)
++        return capability.major in (9, 10, 12)
+ 
+     @classmethod
+     def is_sparse(cls) -> bool:

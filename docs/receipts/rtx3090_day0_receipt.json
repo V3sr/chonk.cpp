@@ -1,0 +1,183 @@
+{
+  "schema": "nemochonk-3090-day0-receipt-v1",
+  "mode": "live",
+  "timestamp_utc": "2026-12-18T01:54:14.841108+00:00",
+  "host": {
+    "gpu_name": "NVIDIA GeForce RTX 3090",
+    "compute_capability": "8.6",
+    "vram_total_mib": 24576,
+    "driver_version": "610.88",
+    "temp_c_pre": 62,
+    "vram_free_mib_pre": 21844,
+    "pdh_shared_mib_pre": 109.28515625
+  },
+  "pins": {
+    "base_commit": "80ca635e13fe0baadbb82861e5937b0400ce7ba2",
+    "pr1_patch_sha256": "bee0dc58078e57d2cfba1f92be5e4d4ecbadb29df8cfd9968001e4bb251b81d0",
+    "pr2_patch_sha256": "37a66df8b3ae13e168a7c3c548751aa2e1f614870f777f7c38b24e65ab19c861",
+    "verifier_sha256": "2f47018fdce34a1c381268f9a7b4fd8889e82328347e0fe453f7b4151131a6a4"
+  },
+  "staged_binaries": {
+    "baseline_35028": {
+      "dir": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\phase6_3090_staged\\baseline_35028",
+      "sha256": {
+        "cublas64_13.dll": "db5a1d5a0ed0ef126e005fc7449d3584353aaeb8739a18d716fe74be1254a3da",
+        "cublasLt64_13.dll": "ca478e1ea932f883ef4fc284f8f33d910079df4e77f9a2ec38d9b4387795f96f",
+        "dsa_indexer_3090_repro.exe": "d7938d079b09f11e7c2f9e1ef82a2ca582e772d348881d4580eda3e113d25563",
+        "ggml-base.dll": "5d85972638f29eece1751b6ee962303a1332e542b4dbd33ad5ac674c3a4990ba",
+        "ggml-cpu.dll": "d4de8de029d785b41acaaadf4ee3f5e05a0b35187373c13e59f1e0785281c6b4",
+        "ggml-cuda.dll": "63c32cd838cc8da294e730c89e4c954fcf7756e4f627edc9889a3c80c7f03831",
+        "ggml.dll": "aeb94ca591f4440fa446d14ba74f404dbcf4dd90b71f38b37cd527c4240eb78d",
+        "llama-cli-impl.dll": "29556fb22032533c846afe824012e752bd9b39823f8636e069cf52b1853f5e65",
+        "llama-cli.exe": "3cbfb39df63fd7c814a9119f9ea1ea826707c053238390baa2e0a29cfc212351",
+        "llama-common.dll": "b914ae6857ca0f3b90189d91a197d0dd6e414d5973fbdf798089735456488fb3",
+        "llama-server-impl.dll": "ecaff7b2818aaf1e1269d13fa3d9829e91ac58905c93b62d530d07eefeb74513",
+        "llama-server.exe": "ae7cf831cc24f379aea4050f411cce1c25ca428e619d0ac1dbdaadec97b9041a",
+        "llama.dll": "71c7a3b4a6dd1b5b14c095f8eceaf55e04c9aa8121226173b178213e5508266a",
+        "msvcp140.dll": "639342ea9a67c0009122238ce070a8257e2e04d367d627509fec29f8442afb42",
+        "msvcp140_atomic_wait.dll": "d759dd381bdbd6142372de4cb57acc382e1b80c106b7414a408816564ee1eb6a",
+        "mtmd.dll": "af43d9f7dedadc0dd7e4edb8c4f1d3642d48c7789039635b0b1568a88ccf84ce",
+        "test-backend-ops.exe": "7f05cfd208250799ae02ac9c22f570e77e908bb364bbd7e90e21a5995b5ae4b3",
+        "vcomp140.dll": "f96f3a14d88d8846f31f3ab38a490304ce7d6e4f70fae4304c63e59c7aea2d30",
+        "vcruntime140.dll": "19c293ac482fdb882cd29d2b0e6d807419efdcada04068f03e5723670895e17d",
+        "vcruntime140_1.dll": "a253a12e4a8e9e23ebfe0ced829f7751e4f42c60066986bf20515ced8dcc68cd"
+      }
+    },
+    "pr1_gdp3": {
+      "dir": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\phase6_3090_staged\\pr1_gdp3",
+      "sha256": {
+        "cublas64_13.dll": "db5a1d5a0ed0ef126e005fc7449d3584353aaeb8739a18d716fe74be1254a3da",
+        "cublasLt64_13.dll": "ca478e1ea932f883ef4fc284f8f33d910079df4e77f9a2ec38d9b4387795f96f",
+        "gdp3_3090_microbench.exe": "da530f278130d8f766f9294c96d06175f40e1b20e8c769772443dcc099687343",
+        "ggml-base.dll": "ca5181abaa065bb66ee807e7b9b3cb2f09044c7a80c966b0cb6dbc30bf58b30d",
+        "ggml-cpu.dll": "97f9c167f189d12e659bd9c761d67df67ace0272ddaa1958b1dc505a05860135",
+        "ggml-cuda.dll": "70761cc3d014b427e0cecb4d2acd5a627dd61498ce4ebdf2f818479b906104bd",
+        "ggml.dll": "cc3c3ed83202b887324503d9e8bb3e2011d6bfe47f37f1d0593900aa95a25760",
+        "llama-cli-impl.dll": "dcf06eb5e4fe9a22d07b54e64fb4cff1e83cc1cc219192708299209efd519801",
+        "llama-cli.exe": "c7a05eb0788ede2ea9169ed1e74f6003a906f9ea4652f664e105582289ffbe7b",
+        "llama-common.dll": "7d8643ab1caf3619bb8b50096597c580d6f92167093ad18b39359fcb87f6a37c",
+        "llama-server-impl.dll": "7c08e022cff8325b2da511e93de8e1de75a65e3f7ab1c4692a7da64e42b7a721",
+        "llama-server.exe": "c656fe450c5b467706fd0b8a987a43e5786b9232fc343a0c75f2f79668df1f1f",
+        "llama.dll": "d3cab153aefe824bb1b19b8b4d4d45c00e98807eb80ae78afdc801d7b988438c",
+        "msvcp140.dll": "639342ea9a67c0009122238ce070a8257e2e04d367d627509fec29f8442afb42",
+        "msvcp140_atomic_wait.dll": "d759dd381bdbd6142372de4cb57acc382e1b80c106b7414a408816564ee1eb6a",
+        "mtmd.dll": "71c7e529df5fb7c780dce91c99ccd19d7a62f53305472e371f51cce84c021543",
+        "test-backend-ops.exe": "be58dda85ed62ebe90f28b7bb0af97f9bea856261c827eda0edff8fc614730c4",
+        "vcomp140.dll": "f96f3a14d88d8846f31f3ab38a490304ce7d6e4f70fae4304c63e59c7aea2d30",
+        "vcruntime140.dll": "19c293ac482fdb882cd29d2b0e6d807419efdcada04068f03e5723670895e17d",
+        "vcruntime140_1.dll": "a253a12e4a8e9e23ebfe0ced829f7751e4f42c60066986bf20515ced8dcc68cd"
+      }
+    },
+    "pr1_gdp3_nofastmath": {
+      "dir": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\phase6_3090_staged\\pr1_gdp3_nofastmath",
+      "sha256": {
+        "cublas64_13.dll": "db5a1d5a0ed0ef126e005fc7449d3584353aaeb8739a18d716fe74be1254a3da",
+        "cublasLt64_13.dll": "ca478e1ea932f883ef4fc284f8f33d910079df4e77f9a2ec38d9b4387795f96f",
+        "ggml-base.dll": "52dd64917950756e67d65dd4e595e2ee15b78a2b9f8e0fab567db652f78c4660",
+        "ggml-cpu.dll": "59d9230a1d6b2082f7806c9d1c3fe5a39b4e3220b2e7ea0ac70622ca111870b1",
+        "ggml-cuda.dll": "558c484220ab2ba03e6d444a09f125b62f6a1c9c576e6a802a8db1d4ffffc74a",
+        "ggml.dll": "11dd5ce7eea9657e93be78a5f340c451ea1e8bdfb71d60338dab5b8fea45db79",
+        "llama-cli-impl.dll": "cbc751739c5956605d806d48d640727235872cfc3c3fbb88e4686a10cd365a5f",
+        "llama-cli.exe": "e4ee4f96e396aa167ea124ff3cf12ee132b199ded3e5a2b213860efd3d6ffa52",
+        "llama-common.dll": "7b91fbbf90620cdcca82500e3653ef8a2f216521b36d577a2c27c2e75a71b2ce",
+        "llama-server-impl.dll": "2c195bc5c304ac0b21e3adeee48d8b3965128714c507e8f576616ff20910089c",
+        "llama-server.exe": "a7088a9ecefcb41e7e1c3d7eaaf9a1db2a7e8400fff88a6cab7ca40e5eb845e5",
+        "llama.dll": "45fb46f093aae26bcfb6fff6e43afdfec5e28bf4c99794e8785f692a24de4f7e",
+        "msvcp140.dll": "639342ea9a67c0009122238ce070a8257e2e04d367d627509fec29f8442afb42",
+        "msvcp140_atomic_wait.dll": "d759dd381bdbd6142372de4cb57acc382e1b80c106b7414a408816564ee1eb6a",
+        "mtmd.dll": "9addb291937d147dd6d9e85ad3117d404826237f21b0b050f1063b487464b1f4",
+        "test-backend-ops.exe": "cc267ade1a7d9439b4e2090d76933e98b805aa691266af51ed9eaf179134e796",
+        "vcomp140.dll": "f96f3a14d88d8846f31f3ab38a490304ce7d6e4f70fae4304c63e59c7aea2d30",
+        "vcruntime140.dll": "19c293ac482fdb882cd29d2b0e6d807419efdcada04068f03e5723670895e17d",
+        "vcruntime140_1.dll": "a253a12e4a8e9e23ebfe0ced829f7751e4f42c60066986bf20515ced8dcc68cd"
+      }
+    },
+    "pr1_plus_pr2_dsa8k": {
+      "dir": "C:\\Users\\Andy\\.t3\\scratch\\2026-12-17-mission-control-new-dedicated-lab-a475e9a7\\scratch\\phase6_3090_staged\\pr1_plus_pr2_dsa8k",
+      "sha256": {
+        "cublas64_13.dll": "db5a1d5a0ed0ef126e005fc7449d3584353aaeb8739a18d716fe74be1254a3da",
+        "cublasLt64_13.dll": "ca478e1ea932f883ef4fc284f8f33d910079df4e77f9a2ec38d9b4387795f96f",
+        "dsa_indexer_3090_repro.exe": "56270fd49b2eca305797f4e901d5e903996003d06cb4d0b0dc76bb7f239ecd74",
+        "ggml-base.dll": "ca5181abaa065bb66ee807e7b9b3cb2f09044c7a80c966b0cb6dbc30bf58b30d",
+        "ggml-cpu.dll": "97f9c167f189d12e659bd9c761d67df67ace0272ddaa1958b1dc505a05860135",
+        "ggml-cuda.dll": "42933905d5001a5c0c2ec34ebaf7f92664ad8411e3877d551186593ed2761209",
+        "ggml.dll": "cc3c3ed83202b887324503d9e8bb3e2011d6bfe47f37f1d0593900aa95a25760",
+        "llama-cli-impl.dll": "dcf06eb5e4fe9a22d07b54e64fb4cff1e83cc1cc219192708299209efd519801",
+        "llama-cli.exe": "c7a05eb0788ede2ea9169ed1e74f6003a906f9ea4652f664e105582289ffbe7b",
+        "llama-common.dll": "7d8643ab1caf3619bb8b50096597c580d6f92167093ad18b39359fcb87f6a37c",
+        "llama-server-impl.dll": "7c08e022cff8325b2da511e93de8e1de75a65e3f7ab1c4692a7da64e42b7a721",
+        "llama-server.exe": "c656fe450c5b467706fd0b8a987a43e5786b9232fc343a0c75f2f79668df1f1f",
+        "llama.dll": "07958ad3d4215a53926a6a37fe1c577b333fbbe8a081ca6b55e7ae38889064fe",
+        "msvcp140.dll": "639342ea9a67c0009122238ce070a8257e2e04d367d627509fec29f8442afb42",
+        "msvcp140_atomic_wait.dll": "d759dd381bdbd6142372de4cb57acc382e1b80c106b7414a408816564ee1eb6a",
+        "mtmd.dll": "71c7e529df5fb7c780dce91c99ccd19d7a62f53305472e371f51cce84c021543",
+        "test-backend-ops.exe": "1bd21960ccfb157b11c69de0788201894690897d986dbbecb2686b6d1909918b",
+        "vcomp140.dll": "f96f3a14d88d8846f31f3ab38a490304ce7d6e4f70fae4304c63e59c7aea2d30",
+        "vcruntime140.dll": "19c293ac482fdb882cd29d2b0e6d807419efdcada04068f03e5723670895e17d",
+        "vcruntime140_1.dll": "a253a12e4a8e9e23ebfe0ced829f7751e4f42c60066986bf20515ced8dcc68cd"
+      }
+    }
+  },
+  "results": {
+    "gdp3_parity_fastmath_on": {
+      "ok": true,
+      "cases_passed": 19,
+      "cases_total": 19,
+      "max_nmse": 6.553689351009853e-10,
+      "log_sha256": "fcd8f919d97964d349e9c2743750b4c56229a7ba3b1393fc36d5c5755ed0641f"
+    },
+    "gdp3_parity_fastmath_off": {
+      "ok": true,
+      "cases_passed": 19,
+      "cases_total": 19,
+      "max_nmse": 6.55914185396382e-11,
+      "log_sha256": "1574f5d3b31b15efad201582317467684d1ea88711f14966cc4b10424512bd7a"
+    },
+    "gdp3_microbench": {
+      "ok": true,
+      "padded_decode_us": 490.3,
+      "compact_decode_us": 429.0,
+      "speedup_x": 1.142890442890443,
+      "padded_state_mib_32mixers": 48.0,
+      "compact_state_mib_32mixers": 24.0,
+      "vram_delta_mib": 24.0,
+      "max_abs_diff": 5.960464477539063e-08,
+      "warmups": 10,
+      "samples": 101,
+      "log_sha256": "1b2e22443c875dada8dc6968be30fb6c89abfc71bd8bb9870f8f28c8f0f8814b"
+    },
+    "dsa_indexer_regression": {
+      "ok": true,
+      "baseline": {
+        "rank_flipped": true,
+        "masked_nan": true,
+        "score_A": 1,
+        "score_B": 1.0001220703125,
+        "sentinel_score": "NaN"
+      },
+      "patched": {
+        "rank_flipped": false,
+        "masked_nan": false,
+        "score_A": 1.000244140625,
+        "score_B": 1.0001220703125,
+        "sentinel_score": "-inf"
+      },
+      "baseline_rank_flipped": true,
+      "baseline_masked_nan": true,
+      "patched_rank_exact": true,
+      "patched_masked_neg_inf": true,
+      "log_sha256": "10a7fb43be4097fd437b0be9a70ad225c75720504391a1ab5effccf517d127d9"
+    },
+    "optional_gguf_8k_eval": null
+  },
+  "artifacts": {
+    "smi.log": "d1f658a16e7e1cfbc2639fec89d75a923eb5d871fb0b4913e7f264d644d0a808",
+    "pdh.log": "4b76e715fa3e92c9d0746883709101f6650e5c1897f3ef59c57f98924a60071f",
+    "gdp3_parity_fastmath_on.log": "fcd8f919d97964d349e9c2743750b4c56229a7ba3b1393fc36d5c5755ed0641f",
+    "gdp3_parity_fastmath_off.log": "1574f5d3b31b15efad201582317467684d1ea88711f14966cc4b10424512bd7a",
+    "gdp3_microbench.log": "1b2e22443c875dada8dc6968be30fb6c89abfc71bd8bb9870f8f28c8f0f8814b",
+    "dsa_baseline.log": "d350ed1cc21bbc7fb9ac2b4bf505b72a61c7540a7489edbefaef975361088a3f",
+    "dsa_patched.log": "10a7fb43be4097fd437b0be9a70ad225c75720504391a1ab5effccf517d127d9"
+  },
+  "signature_sha256": "60e00482068c32ae29bdf2397b285973a10f3c89746a2e150f6fab7bc8d6d038"
+}
