@@ -29,6 +29,45 @@ Options:
 EOF
 }
 
+INSTALL_MARKER=".chonk-install"
+
+# The install dir gets `rm -rf`'d on (re)install, so refuse anything that isn't
+# clearly ours: empty, /, $HOME or one of its parents, a non-directory, or a
+# non-empty directory without our marker file. Installs made before the marker
+# existed are recognised by chonk_launch.py + bin/llama-server.
+check_install_dir() {
+  local dir="$1"
+  if [[ -z "${dir}" ]]; then
+    echo "error: install dir is empty" >&2
+    return 1
+  fi
+  local resolved home_resolved
+  resolved="$(realpath -m -- "${dir}" 2>/dev/null || printf '%s' "${dir}")"
+  home_resolved="$(realpath -m -- "${HOME:-/}" 2>/dev/null || printf '%s' "${HOME:-/}")"
+  if [[ "${resolved}" == "/" || "${resolved}" == "${home_resolved}" || "${home_resolved}/" == "${resolved}/"* ]]; then
+    echo "error: refusing to use '${dir}' (${resolved}) as install dir: it is / or your home directory (or a parent of it)" >&2
+    return 1
+  fi
+  if [[ -e "${resolved}" && ! -d "${resolved}" ]]; then
+    echo "error: install dir '${dir}' exists and is not a directory" >&2
+    return 1
+  fi
+  if [[ -d "${resolved}" && -n "$(ls -A -- "${resolved}" 2>/dev/null)" ]]; then
+    if [[ ! -f "${resolved}/${INSTALL_MARKER}" ]] \
+      && ! [[ -f "${resolved}/chonk_launch.py" && -e "${resolved}/bin/llama-server" ]]; then
+      echo "error: install dir '${dir}' is not empty and doesn't look like a chonk install; refusing to delete it. Pick another --install-dir or remove it yourself." >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# Sourcing the script (tests) only defines the helpers above. `return` only
+# succeeds when sourced, so `curl ... | bash` and `bash install.sh` run as before.
+if (return 0 2>/dev/null); then
+  return 0
+fi
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --backend)
@@ -66,6 +105,8 @@ case "${BACKEND}" in
     echo "error: invalid --backend '${BACKEND}'; expected auto|cuda|vulkan" >&2
     exit 2 ;;
 esac
+
+check_install_dir "${INSTALL_DIR}" || exit 2
 
 OS_ARCH="$(uname -m)"
 if [[ "${OS_ARCH}" != "x86_64" && "${OS_ARCH}" != "amd64" ]]; then
@@ -222,9 +263,12 @@ if [[ -z "${BUNDLE_ROOT}" || ! -x "${BUNDLE_ROOT}/bin/llama-server" ]]; then
   exit 1
 fi
 
-rm -rf "${INSTALL_DIR}"
+# Re-check right before deleting: the download can take a while.
+check_install_dir "${INSTALL_DIR}" || exit 2
+rm -rf -- "${INSTALL_DIR}"
 mkdir -p "$(dirname -- "${INSTALL_DIR}")" "${BIN_LINK_DIR}"
 mv "${BUNDLE_ROOT}" "${INSTALL_DIR}"
+printf 'chonk.cpp %s %s\n' "${VERSION}" "${EFF_BACKEND}" > "${INSTALL_DIR}/${INSTALL_MARKER}"
 
 cat > "${SHIM_PATH}" <<EOF
 #!/usr/bin/env bash

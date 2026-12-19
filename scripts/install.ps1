@@ -40,6 +40,41 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     }
 }
 
+$installMarker = ".chonk-install"
+
+# The install dir is wiped on (re)install, so refuse a drive root, the user
+# profile or one of its parents, a file, or a non-empty folder that is not a
+# chonk install (marker file, or chonk_launch.py + bin\llama-server.exe from
+# installs made before the marker existed).
+function Assert-ChonkInstallDir([string]$Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir)) { throw "Install dir is empty." }
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)
+    $full = [System.IO.Path]::GetFullPath($full).TrimEnd('\', '/')
+    $root = [System.IO.Path]::GetPathRoot($full + '\').TrimEnd('\', '/')
+    $homes = @($HOME, $env:USERPROFILE) | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\', '/') }
+    if ($full -eq "" -or $full -ieq $root) {
+        throw "Refusing to use '$Dir' as install dir: it is a drive root."
+    }
+    foreach ($h in $homes) {
+        if ($h -ieq $full -or $h.StartsWith($full + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to use '$Dir' as install dir: it is your user profile folder (or a parent of it)."
+        }
+    }
+    if (Test-Path -LiteralPath $full -PathType Leaf) {
+        throw "Install dir '$Dir' exists and is not a directory."
+    }
+    if (Test-Path -LiteralPath $full -PathType Container) {
+        $hasItems = @(Get-ChildItem -LiteralPath $full -Force -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0
+        $hasLauncher = (Test-Path -LiteralPath (Join-Path $full "chonk_launch.py")) -and (Test-Path -LiteralPath (Join-Path $full "bin\llama-server.exe"))
+        $isChonk = (Test-Path -LiteralPath (Join-Path $full $installMarker)) -or $hasLauncher
+        if ($hasItems -and -not $isChonk) {
+            throw "Install dir '$Dir' is not empty and does not look like a chonk install; refusing to delete it. Pick another -InstallDir or remove it yourself."
+        }
+    }
+}
+
+Assert-ChonkInstallDir $InstallDir
+
 $effBackend = $Backend.ToLowerInvariant()
 $gpuName = "unknown"
 $detectedVramGib = $VramGib
@@ -160,11 +195,13 @@ try {
         throw "Unexpected archive structure in $assetName (missing bin\llama-server.exe)"
     }
 
+    Assert-ChonkInstallDir $InstallDir
     if (Test-Path $InstallDir) {
         Remove-Item -Path $InstallDir -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Copy-Item -Path (Join-Path $bundleRoot "*") -Destination $InstallDir -Recurse -Force
+    Set-Content -Path (Join-Path $InstallDir $installMarker) -Value "chonk.cpp $Version $effBackend" -Encoding ASCII
 
     $cmdShim = @"
 @echo off

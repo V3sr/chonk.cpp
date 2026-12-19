@@ -680,6 +680,127 @@ def format_shell_command(plan: LaunchPlan) -> str:
     return " \\\n  ".join(env_parts + cmd_parts)
 
 
+GIB = 1024 ** 3
+
+# Fixed allowance on top of the weights: CUDA/Vulkan runtime host buffers, compute
+# graph scratch, tokenizer/vocab, HTTP server, Python parent process.
+HOST_RAM_OVERHEAD_GIB = 1.0
+
+# Warn (but still launch) when less than this is left after the estimated load.
+HOST_RAM_HEADROOM_WARN_GIB = 4.0
+
+
+def read_mem_available_bytes(meminfo_path: str | Path = "/proc/meminfo") -> int | None:
+    """Return MemAvailable of the host in bytes, or None if it can't be determined.
+
+    Linux reads /proc/meminfo. Windows uses GlobalMemoryStatusEx (ullAvailPhys).
+    Anything else, or any read/parse failure, returns None and the check is skipped.
+    """
+    path = Path(meminfo_path)
+    try:
+        text = path.read_text(encoding="ascii", errors="replace")
+    except OSError:
+        text = None
+    if text is not None:
+        m = re.search(r"^MemAvailable:\s+(\d+)\s*kB", text, re.MULTILINE)
+        return int(m.group(1)) * 1024 if m else None
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _MemStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
+                return int(stat.ullAvailPhys)
+        except Exception:  # noqa: BLE001 - best effort, never block a launch on this
+            return None
+    return None
+
+
+def estimate_host_ram_bytes(
+    profile: TierProfile,
+    *,
+    model: Path,
+    draft: Path | None = None,
+) -> int | None:
+    """Conservative estimate of host RAM llama-server will pin for this plan.
+
+    CUDA with -cmoe (every tier except 96GB resident) keeps the MoE expert tensors
+    in pinned host memory (cudaMallocHost), and --moe-cache-fit only copies a hot
+    subset into VRAM. Vulkan does the same through the static -ot ...=CPU override.
+    Pinned memory can't be swapped or reclaimed, and the experts are nearly the
+    whole file: with the 49.72 GiB Q8_0-MXFP4 GGUF llama-server reports 46512 MiB
+    of weights on the CPU (~91%). We count the full target file size to stay on
+    the safe side, plus the full draft (it's small and gets staged through host
+    memory), the prompt cache (--cache-ram) and a fixed runtime overhead.
+
+    96GB resident mode puts all weights in VRAM, so only draft + overhead count.
+    Returns None when the target file can't be stat'ed (llama-server will report
+    the missing file itself).
+    """
+    try:
+        target_bytes = Path(model).stat().st_size
+    except OSError:
+        return None
+    draft_bytes = 0
+    if draft is not None:
+        try:
+            draft_bytes = Path(draft).stat().st_size
+        except OSError:
+            draft_bytes = 0
+
+    experts_on_host = profile.backend == "vulkan" or profile.use_cmoe
+    weights = target_bytes if experts_on_host else 0
+    cache_ram = max(0, int(profile.cache_ram_mib)) * 1024 * 1024
+    return weights + draft_bytes + cache_ram + int(HOST_RAM_OVERHEAD_GIB * GIB)
+
+
+def check_host_ram(
+    plan: LaunchPlan,
+    *,
+    model: Path,
+    draft: Path | None = None,
+    available_bytes: int | None,
+) -> str | None:
+    """Raise LaunchConfigError if the host clearly can't hold the model.
+
+    Returns a warning string when it fits but leaves little headroom, else None.
+    Skips silently (returns None) when either number is unknown.
+    """
+    required = estimate_host_ram_bytes(plan.profile, model=model, draft=draft)
+    if required is None or available_bytes is None:
+        return None
+    req_gib = required / GIB
+    avail_gib = available_bytes / GIB
+    if available_bytes < required:
+        raise LaunchConfigError(
+            f"not enough free RAM: this launch needs about {req_gib:.1f} GiB of host memory "
+            f"(MoE experts are kept in pinned RAM) but only {avail_gib:.1f} GiB is available. "
+            "Close other applications, use a smaller quant, or pass --skip-ram-check to try anyway."
+        )
+    headroom_gib = avail_gib - req_gib
+    if headroom_gib < HOST_RAM_HEADROOM_WARN_GIB:
+        return (
+            f"warning: only ~{headroom_gib:.1f} GiB of RAM will be left after loading "
+            f"(needs ~{req_gib:.1f} GiB, {avail_gib:.1f} GiB available); the system may start swapping"
+        )
+    return None
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Cross-platform chonk.cpp v2 launcher (Linux + Windows, 12GB-96GB CUDA & 12GB Vulkan)."
@@ -708,6 +829,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--print-cmd", action="store_true", help="Print reproducible command and env without executing")
     p.add_argument("--json", action="store_true", help="Emit JSON launch plan")
     p.add_argument("--json-out", type=Path, default=None, help="Write JSON launch plan to file")
+    p.add_argument("--skip-ram-check", action="store_true", help="Launch even if free host RAM looks too small for the model")
     return p.parse_args(argv)
 
 
@@ -749,6 +871,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run or args.print_cmd:
         return 0
+
+    # Only checked on a real launch: --dry-run/--print-cmd plans may target another box.
+    if not args.skip_ram_check:
+        try:
+            warning = check_host_ram(
+                plan,
+                model=args.model,
+                draft=args.draft,
+                available_bytes=read_mem_available_bytes(),
+            )
+        except LaunchConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if warning:
+            print(warning, file=sys.stderr)
 
     merged_env = os.environ.copy()
     for bad in REJECTED_ENV_VARS:
