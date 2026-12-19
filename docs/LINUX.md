@@ -23,9 +23,33 @@ Options:
 | `--v2` | Also apply `patches/chonk-v2-broadening.patch` |
 | `--no-fetch` | Build an existing `--src` tree as-is |
 | `--vulkan` | Build the Vulkan backend instead of CUDA |
+| `--bundle-cuda-libs` | Copy cudart, cuBLAS and NCCL next to the binaries, for hosts with only the driver |
 | `--dry-run` | Print the steps without running them |
 
 Building inside a container or on a CI runner without a driver works too. The script detects the missing `libcuda.so.1` and links with `-Wl,--allow-shlib-undefined`, the same as llama.cpp's CUDA container build.
+
+The binaries are relocatable. Like the release builds they use an `$ORIGIN` RPATH, so you can copy or move `llama_src/build/bin` anywhere and `llama-server` still finds `libllama*.so` and `libggml*.so` next to it.
+
+## Build in a container
+
+`scripts/Containerfile.linux-cuda` pins the toolchain (CUDA 12.8.1 on Ubuntu 24.04 with CMake, Ninja, git and Python). The image holds no source: you mount the checkout at `/src` and the build lands in `llama_src/build/bin` on the host, same as a native build.
+
+```bash
+podman build -t localhost/chonk-linux-build:cuda12.8 -f scripts/Containerfile.linux-cuda .
+podman run --rm -v "$PWD":/src:Z localhost/chonk-linux-build:cuda12.8 --cuda-archs 86
+```
+
+The container always runs with `--bundle-cuda-libs`, so the CUDA runtime from the image (about 1 GB, mostly cuBLASLt) is copied into `llama_src/build/bin` and the host needs nothing but the NVIDIA driver.
+
+Arguments after the image name go to `build_linux_cuda.sh`, so `--v2`, `--vulkan` (needs the Vulkan SDK, not in this image) and the rest work as above. Without GPU passthrough there is no `nvidia-smi` in the container, so pass `--cuda-archs` for your card (`86` for a 3090, `89` for a 4090, `120a-real` for a 5090). Leave it out and you get the full release set `75;86;89;120a-real`, which works everywhere but takes longer to build.
+
+Docker works the same way: replace `podman` with `docker`, drop the `:Z` and add `--user "$(id -u):$(id -g)"` so the build output isn't owned by root.
+
+The image also has pytest, so the CPU test suite runs in it:
+
+```bash
+podman run --rm -v "$PWD":/src:Z --entrypoint python3 localhost/chonk-linux-build:cuda12.8 -m pytest -p no:cacheprovider tests/
+```
 
 ## Run
 

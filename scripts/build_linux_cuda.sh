@@ -9,7 +9,8 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/build_linux_cuda.sh [--src DIR] [--build-dir DIR] [--cuda-archs ARCHS]
-#                                 [--v2] [--no-fetch] [--vulkan] [-j N] [--dry-run]
+#                                 [--v2] [--no-fetch] [--vulkan] [--bundle-cuda-libs]
+#                                 [-j N] [--dry-run]
 #
 # --cuda-archs defaults to the compute capability reported by nvidia-smi (e.g. 86 on
 # an RTX 3090). Pass --cuda-archs all for the release set (Turing through Blackwell).
@@ -33,6 +34,7 @@ USE_VULKAN=0
 APPLY_V2=0
 FETCH=1
 DRY_RUN=0
+BUNDLE_CUDA_LIBS=0
 
 usage() {
   cat <<'EOF'
@@ -46,6 +48,8 @@ Options:
   --v2                 Also apply patches/chonk-v2-broadening.patch on top of v1.1
   --no-fetch           Use --src as-is: no clone, no SHA check, no patching
   --vulkan             Build the Vulkan backend instead of CUDA
+  --bundle-cuda-libs   Copy the CUDA runtime libs (cudart, cuBLAS, NCCL) next to the
+                       binaries, so the bin dir runs on a host with only the driver
   -j, --jobs N         Parallel build jobs (default: nproc)
   --dry-run            Print the steps without running them
   -h, --help           Show help
@@ -66,6 +70,7 @@ while [[ $# -gt 0 ]]; do
     --v2) APPLY_V2=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --vulkan) USE_VULKAN=1; shift ;;
+    --bundle-cuda-libs) BUNDLE_CUDA_LIBS=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
@@ -100,11 +105,12 @@ resolve_cuda_archs() {
       local caps=""
       if command -v nvidia-smi >/dev/null 2>&1; then
         caps="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null \
-          | tr -d ' .' | grep -E '^[0-9]+$' | sort -u | paste -sd ';' || true)"
+          | tr -d ' .' | grep -E '^[0-9]+$' | sort -u \
+          | sed -E 's/^(12[0-9])$/\1a-real/' | paste -sd ';' || true)"
       fi
       if [[ -n "${caps}" ]]; then
-        # Blackwell consumer/workstation parts need the arch-specific target for FP4 MMA.
-        CUDA_ARCHS="$(sed -E 's/(^|;)(12[0-9])($|;)/\1\2a-real\3/g' <<<"${caps}")"
+        # Blackwell consumer/workstation parts (12.x) get the arch-specific target for FP4 MMA.
+        CUDA_ARCHS="${caps}"
         echo "Detected CUDA compute capability: ${CUDA_ARCHS}"
       else
         CUDA_ARCHS="${RELEASE_CUDA_ARCHS}"
@@ -169,6 +175,10 @@ CMAKE_ARGS=(
   "-B" "${BUILD_DIR}"
   "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}"
   "-DLLAMA_CURL=OFF"
+  # Same as the release workflow: binaries look for libllama/libggml next to
+  # themselves, so the bin dir can be copied or moved anywhere.
+  "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON"
+  '-DCMAKE_INSTALL_RPATH=$ORIGIN'
 )
 
 if [[ "${USE_VULKAN}" -eq 1 ]]; then
@@ -211,6 +221,31 @@ fi
 
 run cmake "${CMAKE_ARGS[@]}"
 run cmake --build "${BUILD_DIR}" --target llama-server llama-cli llama-perplexity -j "${JOBS}"
+
+# Copy the toolkit libraries libggml-cuda.so links against into the bin dir. The
+# $ORIGIN RPATH then finds them there, the same layout as the release tarballs.
+bundle_cuda_libs() {
+  local bin_dir="${BUILD_DIR}/bin"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "+ copy libcudart, libcublas, libcublasLt, libnccl used by ${bin_dir}/libggml-cuda.so into ${bin_dir}"
+    return 0
+  fi
+  local name path copied=0
+  while read -r name path; do
+    cp -L -- "${path}" "${bin_dir}/${name}"
+    echo "Bundled ${name} from ${path}"
+    copied=$((copied + 1))
+  done < <(ldd "${bin_dir}/libggml-cuda.so" \
+    | awk '$1 ~ /^lib(cudart|cublas|cublasLt|nccl)\.so/ && $3 ~ /^\// { print $1, $3 }')
+  if [[ "${copied}" -eq 0 ]]; then
+    echo "error: no CUDA runtime libraries found for ${bin_dir}/libggml-cuda.so" >&2
+    exit 1
+  fi
+}
+
+if [[ "${BUNDLE_CUDA_LIBS}" -eq 1 && "${USE_VULKAN}" -eq 0 ]]; then
+  bundle_cuda_libs
+fi
 
 if [[ "${DRY_RUN}" -eq 0 ]]; then
   echo ""

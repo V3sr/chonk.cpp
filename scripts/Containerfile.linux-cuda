@@ -1,0 +1,32 @@
+# Reproducible Linux CUDA build environment for chonk.cpp.
+#
+# The image only holds the toolchain. The repo is mounted at /src and the
+# entrypoint runs scripts/build_linux_cuda.sh, so llama_src/ and the binaries
+# end up in the mounted checkout. No GPU or driver is needed to build.
+# --bundle-cuda-libs copies cudart/cuBLAS/NCCL from the image into the bin dir,
+# so the result runs on a host that only has the NVIDIA driver.
+#
+#   podman build -t localhost/chonk-linux-build:cuda12.8 -f scripts/Containerfile.linux-cuda .
+#   podman run --rm -v "$PWD":/src:Z localhost/chonk-linux-build:cuda12.8 --cuda-archs 86
+#
+# See docs/LINUX.md for details.
+FROM docker.io/nvidia/cuda:12.8.1-devel-ubuntu24.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      cmake \
+      git \
+      ninja-build \
+      python3 \
+      python3-pytest \
+      python3-yaml \
+ && rm -rf /var/lib/apt/lists/*
+
+# The checkout is bind-mounted and may be owned by a different uid than the
+# container user (docker, or podman with --userns=keep-id).
+RUN git config --system --add safe.directory '*'
+
+WORKDIR /src
+ENTRYPOINT ["/src/scripts/build_linux_cuda.sh", "--bundle-cuda-libs"]

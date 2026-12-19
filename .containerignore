@@ -1,0 +1,6 @@
+# The Containerfile copies nothing from the context; keep big local trees out of it.
+.git
+.worktrees/
+llama_src/
+build/
+dist/

@@ -1,0 +1,269 @@
+"""CPU-only tests for scripts/build_linux_cuda.sh.
+
+Every test runs the script with --dry-run and a --src that does not exist, so
+nothing is cloned or built. nvidia-smi and ldconfig are replaced by fake shell
+scripts placed first on PATH, which makes the GPU and driver detection
+deterministic on any host.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD_LINUX_SH = ROOT / "scripts" / "build_linux_cuda.sh"
+PINNED_SHA = "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
+RELEASE_ARCHS = "75;86;89;120a-real"
+
+BASH = shutil.which("bash")
+pytestmark = pytest.mark.skipif(BASH is None, reason="bash not installed")
+
+LIBCUDA_PRESENT = "\tlibcuda.so.1 (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libcuda.so.1"
+
+
+def _write_tool(bin_dir: Path, name: str, body: str) -> None:
+    tool = bin_dir / name
+    tool.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8", newline="\n")
+    tool.chmod(0o755)
+
+
+def _run(
+    tmp_path: Path,
+    *args: str,
+    gpu_caps: list[str] | None = None,
+    nvidia_smi_fails: bool = False,
+    libcuda: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run the script in dry-run mode with fake nvidia-smi/ldconfig on PATH.
+
+    gpu_caps=None and nvidia_smi_fails=False means no nvidia-smi at all.
+    """
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir(exist_ok=True)
+    if nvidia_smi_fails:
+        _write_tool(bin_dir, "nvidia-smi", "echo 'NVIDIA-SMI has failed' >&2\nexit 9")
+    elif gpu_caps is not None:
+        lines = "\n".join(f"echo '{cap}'" for cap in gpu_caps)
+        _write_tool(bin_dir, "nvidia-smi", lines)
+    _write_tool(bin_dir, "ldconfig", f"printf '%s\\n' '{LIBCUDA_PRESENT}'" if libcuda else "exit 0")
+
+    # Keep the system tools the script needs, but hide any real nvidia-smi.
+    sys_dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    if gpu_caps is None and not nvidia_smi_fails:
+        sys_dirs = [d for d in sys_dirs if not (Path(d) / "nvidia-smi").exists()]
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(bin_dir), *sys_dirs])
+    for var in ("CMAKE_CUDA_ARCHITECTURES", "CMAKE_BUILD_TYPE", "BUILD_JOBS",
+                "LLAMA_CPP_BASE_SHA", "LLAMA_CPP_REPO"):
+        env.pop(var, None)
+
+    src = tmp_path / "missing_src"
+    return subprocess.run(
+        [BASH, str(BUILD_LINUX_SH), "--dry-run", "--src", str(src), *args],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
+        cwd=str(tmp_path),
+    )
+
+
+def _ok(result: subprocess.CompletedProcess[str]) -> list[str]:
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
+
+def _cmd_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith("+ ")]
+
+
+def _configure_line(lines: list[str]) -> str:
+    configure = [line for line in lines if line.startswith("+ cmake -S ")]
+    assert len(configure) == 1, lines
+    return configure[0]
+
+
+def _archs(lines: list[str]) -> str:
+    for token in _configure_line(lines).split():
+        if token.startswith("-DCMAKE_CUDA_ARCHITECTURES="):
+            return token.split("=", 1)[1]
+    raise AssertionError("no CMAKE_CUDA_ARCHITECTURES in configure line")
+
+
+def test_dry_run_fetches_pinned_sha_without_touching_disk(tmp_path: Path) -> None:
+    lines = _ok(_run(tmp_path, gpu_caps=["8.6"]))
+    fetch = [line for line in lines if " fetch " in line]
+    assert len(fetch) == 1
+    assert fetch[0].endswith(f"origin {PINNED_SHA}")
+    assert "--depth 1" in fetch[0]
+    assert any("checkout -q --detach FETCH_HEAD" in line for line in lines)
+    assert not (tmp_path / "missing_src").exists()
+
+
+def test_v1_patch_applied_and_v2_only_with_flag(tmp_path: Path) -> None:
+    plain = _cmd_lines(_ok(_run(tmp_path, gpu_caps=["8.6"])))
+    applies = [line for line in plain if " apply " in line]
+    assert len(applies) == 1
+    assert applies[0].endswith("release_bundle/chonk-v1.1.patch")
+    assert "--whitespace=nowarn" in applies[0]
+    assert not any("chonk-v2-broadening.patch" in line for line in plain)
+
+    v2 = _cmd_lines(_ok(_run(tmp_path, "--v2", gpu_caps=["8.6"])))
+    applies = [line for line in v2 if " apply " in line]
+    assert len(applies) == 2
+    assert applies[0].endswith("release_bundle/chonk-v1.1.patch")
+    assert applies[1].endswith("patches/chonk-v2-broadening.patch")
+    assert "--whitespace=error" in applies[1]
+
+
+def test_step_order_fetch_patch_configure_build(tmp_path: Path) -> None:
+    cmds = _cmd_lines(_ok(_run(tmp_path, "--v2", gpu_caps=["8.6"])))
+    idx = {
+        "fetch": next(i for i, c in enumerate(cmds) if " fetch " in c),
+        "v1": next(i for i, c in enumerate(cmds) if "chonk-v1.1.patch" in c),
+        "v2": next(i for i, c in enumerate(cmds) if "chonk-v2-broadening.patch" in c),
+        "configure": next(i for i, c in enumerate(cmds) if c.startswith("+ cmake -S ")),
+        "build": next(i for i, c in enumerate(cmds) if c.startswith("+ cmake --build ")),
+    }
+    assert idx["fetch"] < idx["v1"] < idx["v2"] < idx["configure"] < idx["build"]
+    build = cmds[idx["build"]]
+    for target in ("llama-server", "llama-cli", "llama-perplexity"):
+        assert target in build
+
+
+def test_no_fetch_skips_git(tmp_path: Path) -> None:
+    cmds = _cmd_lines(_ok(_run(tmp_path, "--no-fetch", gpu_caps=["8.6"])))
+    assert not any(c.startswith("+ git ") for c in cmds)
+    assert any(c.startswith("+ cmake -S ") for c in cmds)
+
+
+@pytest.mark.parametrize(
+    ("caps", "expected"),
+    [
+        (["8.6"], "86"),
+        (["12.0"], "120a-real"),
+        (["8.9", "8.6", "8.6"], "86;89"),
+        (["8.6", "12.0"], "120a-real;86"),
+        (["7.5", "12.1"], "121a-real;75"),
+        (["12.1", "7.5", "12.0"], "120a-real;121a-real;75"),
+    ],
+)
+def test_auto_arch_from_nvidia_smi(tmp_path: Path, caps: list[str], expected: str) -> None:
+    lines = _ok(_run(tmp_path, gpu_caps=caps))
+    assert _archs(lines) == expected
+    assert f"Detected CUDA compute capability: {expected}" in lines
+
+
+def test_no_nvidia_smi_falls_back_to_release_set(tmp_path: Path) -> None:
+    lines = _ok(_run(tmp_path))
+    assert _archs(lines) == RELEASE_ARCHS
+    assert any(line.startswith("nvidia-smi unavailable") for line in lines)
+
+
+def test_failing_nvidia_smi_falls_back_to_release_set(tmp_path: Path) -> None:
+    lines = _ok(_run(tmp_path, nvidia_smi_fails=True))
+    assert _archs(lines) == RELEASE_ARCHS
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("all", RELEASE_ARCHS), ("86", "86"), ("86;89", "86;89"), ("native", "native")],
+)
+def test_explicit_cuda_archs_override_detection(tmp_path: Path, value: str, expected: str) -> None:
+    lines = _ok(_run(tmp_path, "--cuda-archs", value, gpu_caps=["12.0"]))
+    assert _archs(lines) == expected
+    assert not any(line.startswith("Detected CUDA") for line in lines)
+
+
+def test_cuda_configure_flags(tmp_path: Path) -> None:
+    configure = _configure_line(_ok(_run(tmp_path, gpu_caps=["8.6"])))
+    assert "-DGGML_CUDA=ON" in configure
+    assert "-DGGML_CUDA_FA_QUANTS=all" in configure
+    assert "-DLLAMA_CURL=OFF" in configure
+    assert "-DCMAKE_BUILD_TYPE=Release" in configure
+    assert f"-B {tmp_path / 'missing_src' / 'build'}" in configure
+
+
+@pytest.mark.parametrize("extra", [[], ["--vulkan"]])
+def test_relocatable_rpath_matches_release_workflow(tmp_path: Path, extra: list[str]) -> None:
+    configure = _configure_line(_ok(_run(tmp_path, *extra, gpu_caps=["8.6"])))
+    assert "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON" in configure.split()
+    assert "-DCMAKE_INSTALL_RPATH=$ORIGIN" in configure.split()
+
+    workflow = (ROOT / ".github" / "workflows" / "release-binaries.yml").read_text(encoding="utf-8")
+    assert "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON" in workflow
+    assert "-DCMAKE_INSTALL_RPATH='$ORIGIN'" in workflow
+
+
+def test_vulkan_has_no_cuda_flags(tmp_path: Path) -> None:
+    lines = _ok(_run(tmp_path, "--vulkan", gpu_caps=["8.6"], libcuda=False))
+    configure = _configure_line(lines)
+    assert "-DGGML_VULKAN=ON" in configure
+    assert "-DGGML_CUDA=OFF" in configure
+    assert "CMAKE_CUDA_ARCHITECTURES" not in configure
+    assert "--allow-shlib-undefined" not in configure
+    assert not any(line.startswith("Detected CUDA") for line in lines)
+
+
+def test_missing_libcuda_adds_allow_shlib_undefined(tmp_path: Path) -> None:
+    lines = _ok(_run(tmp_path, gpu_caps=["8.6"], libcuda=False))
+    assert "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined" in _configure_line(lines)
+    assert any(line.startswith("No libcuda.so.1 on this host") for line in lines)
+
+
+def test_present_libcuda_links_normally(tmp_path: Path) -> None:
+    lines = _ok(_run(tmp_path, gpu_caps=["8.6"], libcuda=True))
+    assert "--allow-shlib-undefined" not in _configure_line(lines)
+
+
+def test_jobs_and_build_dir_flags(tmp_path: Path) -> None:
+    build_dir = tmp_path / "out"
+    cmds = _cmd_lines(_ok(_run(tmp_path, "-j", "3", "--build-dir", str(build_dir), gpu_caps=["8.6"])))
+    build = next(c for c in cmds if c.startswith("+ cmake --build "))
+    assert build.startswith(f"+ cmake --build {build_dir} ")
+    assert build.endswith("-j 3")
+    assert f"-B {build_dir}" in _configure_line(cmds)
+
+
+def test_bundle_cuda_libs_only_when_asked(tmp_path: Path) -> None:
+    plain = _ok(_run(tmp_path, gpu_caps=["8.6"]))
+    assert not any("libcudart" in line for line in plain)
+
+    lines = _ok(_run(tmp_path, "--bundle-cuda-libs", gpu_caps=["8.6"]))
+    cmds = _cmd_lines(lines)
+    bundle = [c for c in cmds if "libcudart" in c]
+    assert len(bundle) == 1
+    assert "libcublasLt" in bundle[0] and "libnccl" in bundle[0]
+    build_idx = next(i for i, c in enumerate(cmds) if c.startswith("+ cmake --build "))
+    assert cmds.index(bundle[0]) > build_idx
+
+    vulkan = _ok(_run(tmp_path, "--vulkan", "--bundle-cuda-libs", gpu_caps=["8.6"]))
+    assert not any("libcudart" in line for line in vulkan)
+
+
+def test_containerfile_builds_with_the_script() -> None:
+    containerfile = ROOT / "scripts" / "Containerfile.linux-cuda"
+    text = containerfile.read_text(encoding="utf-8")
+    assert "FROM docker.io/nvidia/cuda:12.8.1-devel-ubuntu24.04" in text
+    for pkg in ("cmake", "ninja-build", "git", "ca-certificates", "python3"):
+        assert re.search(rf"^\s+{re.escape(pkg)} \\$", text, re.M), pkg
+    assert 'ENTRYPOINT ["/src/scripts/build_linux_cuda.sh", "--bundle-cuda-libs"]' in text
+
+
+def test_unknown_argument_exits_2(tmp_path: Path) -> None:
+    result = _run(tmp_path, "--bogus", gpu_caps=["8.6"])
+    assert result.returncode == 2
+    assert "Unknown argument: --bogus" in result.stderr
+    assert "Usage:" in result.stderr
+    assert not any(line.startswith("+ ") for line in result.stdout.splitlines())
+
+
+def test_help_exits_0(tmp_path: Path) -> None:
+    result = _run(tmp_path, "--help")
+    assert result.returncode == 0
+    assert "--cuda-archs" in result.stdout
