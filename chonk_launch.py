@@ -121,6 +121,207 @@ def detect_os(override: str = "auto") -> str:
     raise LaunchConfigError(f"unsupported --os '{override}'; expected auto|linux|windows")
 
 
+# ---------------------------------------------------------------------------
+# CPU thread default: physical cores, not a hardcoded 16.
+# ---------------------------------------------------------------------------
+
+def parse_cpu_list(text: str) -> set[int]:
+    """Parse a Linux cpulist string such as '0-3,8,10-11' into a set of CPU ids."""
+    cpus: set[int] = set()
+    for part in text.strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            cpus.update(range(int(lo), int(hi) + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+
+def count_physical_cores_sysfs(sysfs_root: str | Path = "/sys", allowed: set[int] | None = None) -> int | None:
+    """Count physical cores via cpu*/topology/{core_cpus_list,thread_siblings_list}.
+
+    Each physical core is one unique SMT sibling set. When ``allowed`` is given
+    (the process affinity mask), only cores with at least one allowed CPU count.
+    Returns None if the topology files are missing or unreadable.
+    """
+    cpu_dir = Path(sysfs_root) / "devices" / "system" / "cpu"
+    try:
+        entries = [p for p in cpu_dir.iterdir() if re.fullmatch(r"cpu\d+", p.name)]
+    except OSError:
+        return None
+    cores: set[frozenset[int]] = set()
+    for entry in entries:
+        cpu_id = int(entry.name[3:])
+        if allowed is not None and cpu_id not in allowed:
+            continue
+        siblings = None
+        for name in ("core_cpus_list", "thread_siblings_list"):
+            try:
+                siblings = parse_cpu_list((entry / "topology" / name).read_text())
+                break
+            except (OSError, ValueError):
+                continue
+        if not siblings:
+            # Offline CPUs have no topology dir; skip them instead of failing.
+            continue
+        cores.add(frozenset(siblings))
+    return len(cores) or None
+
+
+def count_physical_cores_cpuinfo(cpuinfo: str, allowed: set[int] | None = None) -> int | None:
+    """Count unique (physical id, core id) pairs in /proc/cpuinfo text."""
+    cores: set[tuple[str, str]] = set()
+    for block in re.split(r"\n\s*\n", cpuinfo):
+        fields: dict[str, str] = {}
+        for line in block.splitlines():
+            if ":" in line:
+                key, _, val = line.partition(":")
+                fields[key.strip()] = val.strip()
+        if "core id" not in fields:
+            continue
+        if allowed is not None and "processor" in fields:
+            try:
+                if int(fields["processor"]) not in allowed:
+                    continue
+            except ValueError:
+                pass
+        cores.add((fields.get("physical id", "0"), fields["core id"]))
+    return len(cores) or None
+
+
+def cgroup_cpu_limit(cgroup_root: str | Path = "/sys/fs/cgroup", proc_self_cgroup: str | None = None) -> int | None:
+    """Return ceil(quota/period) from the cgroup v2 cpu.max of this process, or None if unlimited."""
+    root = Path(cgroup_root)
+    candidates = [root / "cpu.max"]
+    if proc_self_cgroup is None:
+        try:
+            proc_self_cgroup = Path("/proc/self/cgroup").read_text()
+        except OSError:
+            proc_self_cgroup = ""
+    for line in proc_self_cgroup.splitlines():
+        if line.startswith("0::"):
+            rel = line[3:].strip().lstrip("/")
+            if rel:
+                candidates.insert(0, root / rel / "cpu.max")
+    for path in candidates:
+        try:
+            quota, period = path.read_text().split()[:2]
+        except (OSError, ValueError):
+            continue
+        if quota == "max":
+            return None
+        try:
+            q, p = int(quota), int(period)
+        except ValueError:
+            return None
+        if q > 0 and p > 0:
+            return max(1, -(-q // p))
+        return None
+    return None
+
+
+def parse_windows_core_records(buf: bytes) -> int | None:
+    """Count RelationProcessorCore (0) records in a GetLogicalProcessorInformationEx buffer.
+
+    Each SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX record starts with
+    DWORD Relationship, DWORD Size.
+    """
+    offset = 0
+    cores = 0
+    while offset + 8 <= len(buf):
+        relationship = int.from_bytes(buf[offset:offset + 4], "little")
+        size = int.from_bytes(buf[offset + 4:offset + 8], "little")
+        if size <= 0:
+            return None
+        if relationship == 0:
+            cores += 1
+        offset += size
+    return cores or None
+
+
+def _windows_physical_cores() -> int | None:
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        fn = kernel32.GetLogicalProcessorInformationEx
+        fn.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+        fn.restype = wintypes.BOOL
+        length = wintypes.DWORD(0)
+        fn(0, None, ctypes.byref(length))  # RelationProcessorCore; expected to fail with the size
+        if length.value == 0:
+            return None
+        buf = ctypes.create_string_buffer(length.value)
+        if not fn(0, buf, ctypes.byref(length)):
+            return None
+        return parse_windows_core_records(buf.raw[: length.value])
+    except Exception:  # noqa: BLE001 - any ctypes failure means "unknown"
+        return None
+
+
+def _logical_fallback(logical: int | None) -> int:
+    # Same heuristic llama.cpp uses when it cannot read the topology.
+    if not logical or logical < 1:
+        return 4
+    return logical if logical <= 4 else logical // 2
+
+
+def detect_physical_cores(
+    *,
+    system: str | None = None,
+    sysfs_root: str | Path = "/sys",
+    cpuinfo_path: str | Path = "/proc/cpuinfo",
+    cgroup_root: str | Path = "/sys/fs/cgroup",
+    proc_self_cgroup: str | None = None,
+    affinity: set[int] | None = None,
+    logical_count: int | None = None,
+    windows_probe: Callable[[], int | None] | None = None,
+) -> int:
+    """Default llama-server thread count: physical cores usable by this process.
+
+    Linux: unique SMT sibling sets from sysfs (then /proc/cpuinfo), limited to the
+    affinity mask and capped by the cgroup v2 CPU quota.
+    Windows: GetLogicalProcessorInformationEx via ctypes.
+    Anything else, or if detection fails: logical/2 (logical if <= 4).
+    """
+    sys_name = (system or platform.system()).lower()
+    if logical_count is None:
+        logical_count = os.cpu_count()
+
+    if sys_name.startswith("win"):
+        probe = windows_probe or _windows_physical_cores
+        cores = probe()
+        return cores if cores and cores > 0 else _logical_fallback(logical_count)
+
+    if affinity is None and hasattr(os, "sched_getaffinity"):
+        try:
+            affinity = set(os.sched_getaffinity(0))
+        except OSError:
+            affinity = None
+
+    cores = None
+    if sys_name == "linux":
+        cores = count_physical_cores_sysfs(sysfs_root, affinity)
+        if cores is None:
+            try:
+                cores = count_physical_cores_cpuinfo(Path(cpuinfo_path).read_text(), affinity)
+            except OSError:
+                cores = None
+    if cores is None:
+        usable = len(affinity) if affinity else logical_count
+        cores = _logical_fallback(usable)
+
+    if sys_name == "linux":
+        quota = cgroup_cpu_limit(cgroup_root, proc_self_cgroup)
+        if quota is not None:
+            cores = min(cores, quota)
+    return max(1, cores)
+
+
 def normalize_sm_arch(compute_cap: str) -> str:
     raw = str(compute_cap).strip().lower()
     if not raw or raw in ("vulkan", "unknown", "n/a"):
@@ -479,11 +680,13 @@ def build_server_cmd(
     port: int = 8080,
     draft: Path | None = None,
     ctx: int | None = None,
-    threads: int = 16,
+    threads: int | None = None,
     spec_depth: int | None = None,
     cache_mib: int = 0,
     jinja: bool = False,
 ) -> list[str]:
+    if threads is None:
+        threads = detect_physical_cores()
     server_bin = "llama-server.exe" if profile.os_name == "windows" else "llama-server"
     eff_ctx = profile.default_ctx if ctx is None else int(ctx)
     eff_depth = profile.default_spec_depth if spec_depth is None else int(spec_depth)
@@ -593,7 +796,7 @@ def create_launch_plan(
     gpu_index: int = 0,
     n_parallel: int | None = None,
     ctx: int | None = None,
-    threads: int = 16,
+    threads: int | None = None,
     spec_depth: int | None = None,
     cache_mib: int = 0,
     cache_ram_mib: int | None = None,
@@ -616,6 +819,8 @@ def create_launch_plan(
         smi_runner=smi_runner,
     )
     eff_family = detect_model_family(model, model_family)
+    if threads is None:
+        threads = detect_physical_cores()
     profile = select_tier_profile(
         gpu,
         backend=eff_backend,
@@ -670,13 +875,44 @@ def plan_to_dict(plan: LaunchPlan) -> dict[str, Any]:
     }
 
 
+_NUMBER_RE = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _is_flag(token: str) -> bool:
+    """A token is a flag if it starts with '-' and is not a (negative) number."""
+    return token.startswith("-") and len(token) > 1 and not _NUMBER_RE.fullmatch(token)
+
+
+def group_cmd_args(args: list[str]) -> list[list[str]]:
+    """Group argv (without argv[0]) so each flag sits with the values that follow it."""
+    groups: list[list[str]] = []
+    for tok in args:
+        if _is_flag(tok) or not groups:
+            groups.append([tok])
+        else:
+            groups[-1].append(tok)
+    return groups
+
+
+_PS_SAFE_RE = re.compile(r"[A-Za-z0-9_\-.:\\/=,+]+")
+
+
+def powershell_quote(token: str) -> str:
+    """Quote a token for PowerShell argument mode; single quotes stop $ and ` expansion."""
+    if token and _PS_SAFE_RE.fullmatch(token) and not token.startswith("@"):
+        return token
+    return "'" + token.replace("'", "''") + "'"
+
+
 def format_shell_command(plan: LaunchPlan) -> str:
+    groups = group_cmd_args(plan.cmd[1:])
     if plan.os_name == "windows":
-        env_lines = [f"$env:{k} = \"{v}\"" for k, v in plan.env.items()]
-        cmd_str = " ".join(f'"{c}"' if " " in c else c for c in plan.cmd)
-        return "\n".join(env_lines + [f"& {cmd_str}"])
+        env_lines = ["$env:" + k + " = '" + v.replace("'", "''") + "'" for k, v in plan.env.items()]
+        lines = [f"& {powershell_quote(plan.cmd[0])}"]
+        lines += ["  " + " ".join(powershell_quote(t) for t in g) for g in groups]
+        return "\n".join(env_lines + [" `\n".join(lines)])
     env_parts = [f"{k}={shlex.quote(v)}" for k, v in plan.env.items()]
-    cmd_parts = [shlex.quote(c) for c in plan.cmd]
+    cmd_parts = [shlex.quote(plan.cmd[0])] + [" ".join(shlex.quote(t) for t in g) for g in groups]
     return " \\\n  ".join(env_parts + cmd_parts)
 
 
@@ -695,7 +931,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--gpu-index", type=int, default=0, help="GPU device index for nvidia-smi / CUDA_VISIBLE_DEVICES")
     p.add_argument("-np", "--n-parallel", type=int, default=None, help="Concurrent slots (1..8; defaults to 8 on 96GB)")
     p.add_argument("-c", "--ctx", type=int, default=None, help="Context size override")
-    p.add_argument("-t", "--threads", type=int, default=16, help="CPU thread count")
+    p.add_argument(
+        "-t", "--threads", type=int, default=None,
+        help="CPU threads for -t/-tb (default: physical cores available to this process)",
+    )
     p.add_argument("--spec-depth", type=int, default=None, help="Draft speculative depth (--spec-draft-n-max)")
     p.add_argument("--cache-mib", type=int, default=0, help="Fixed MoE cache size in MiB (0 = --moe-cache-fit)")
     p.add_argument("--cache-ram", dest="cache_ram_mib", type=int, default=None, help="Prompt cache RAM in MiB")

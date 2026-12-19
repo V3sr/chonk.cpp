@@ -34,7 +34,7 @@ VRAM_GIB="${CHONK_VRAM_GIB:-}"
 VRAM_TIER="${CHONK_VRAM_TIER:-auto}"
 PORT="${CHONK_PORT:-8080}"
 HOST="${CHONK_HOST:-127.0.0.1}"
-THREADS="${CHONK_THREADS:-16}"
+THREADS="${CHONK_THREADS:-}"
 N_PARALLEL="${CHONK_NP:-}"
 DRY_RUN=0
 PRINT_CMD=0
@@ -56,7 +56,7 @@ Options:
   -np, --n-parallel N       Concurrent slots (1..8)
   --host HOST               Bind host (default: 127.0.0.1)
   --port PORT               Listen port (default: 8080)
-  -t, --threads N           CPU threads (default: 16)
+  -t, --threads N           CPU threads (default: physical cores)
   --dry-run                 Print reproducible command/env without running GPU binaries
   --print-cmd               Print reproducible command/env without executing
   --json                    Emit JSON launch plan
@@ -104,8 +104,12 @@ ARGS=(
   "--vram-tier" "${VRAM_TIER}"
   "--host" "${HOST}"
   "--port" "${PORT}"
-  "--threads" "${THREADS}"
 )
+
+# Leave --threads to the launcher (physical core count) unless the user set it.
+if [[ -n "${THREADS}" ]]; then
+  ARGS+=("--threads" "${THREADS}")
+fi
 
 if [[ -n "${DRAFT_PATH}" ]]; then
   ARGS+=("--draft" "${DRAFT_PATH}")
