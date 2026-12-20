@@ -94,6 +94,41 @@ done
 
 BUILD_DIR="${BUILD_DIR:-${SRC_DIR}/build}"
 
+# A native build tunes ggml-cpu for this host. If this CPU has GFNI, AVX-512,
+# AVX-VNNI or AMX, those instructions can be baked into libggml-cpu.so and the
+# binaries will SIGILL on machines without them (issue #6: the v1.2.0 Linux
+# prebuilt crashed exactly this way on a GFNI-less Xeon). Warn loudly unless
+# the caller asked for the portable baseline, directly or via --cmake-arg.
+warn_if_native_build() {
+  if [[ "${PORTABLE}" -eq 1 ]]; then
+    return 0
+  fi
+  local arg
+  for arg in "${EXTRA_CMAKE_ARGS[@]}"; do
+    if [[ "${arg}" == "-DGGML_NATIVE=OFF" ]]; then
+      return 0
+    fi
+  done
+  local host_isa=""
+  if [[ -r /proc/cpuinfo ]]; then
+    local flags
+    flags="$(grep -m1 '^flags' /proc/cpuinfo || true)"
+    local flag
+    for flag in gfni avx512f avx_vnni amx_tile; do
+      if [[ " ${flags} " == *" ${flag} "* ]]; then
+        host_isa="${host_isa} ${flag}"
+      fi
+    done
+  fi
+  echo "warning: native CPU build (no --portable): ggml-cpu will be tuned for this host" >&2
+  if [[ -n "${host_isa}" ]]; then
+    echo "warning: this CPU advertises${host_isa}; instructions from those ISAs may be" >&2
+    echo "warning: baked into libggml-cpu.so and SIGILL on machines without them (issue #6)." >&2
+  fi
+  echo "warning: pass --portable for a redistributable AVX2/FMA-baseline build." >&2
+}
+warn_if_native_build
+
 run() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "+ $*"

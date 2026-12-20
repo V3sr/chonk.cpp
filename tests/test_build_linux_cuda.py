@@ -302,3 +302,22 @@ def test_portable_flag_disables_native_and_locks_avx2_baseline(tmp_path: Path) -
     workflow = (ROOT / ".github" / "workflows" / "release-binaries.yml").read_text(encoding="utf-8")
     assert "--portable" in workflow
     assert "scripts/verify_linux_bundle_isa.py" in workflow
+
+
+def test_native_build_warns_about_host_isa_sigill_risk(tmp_path: Path) -> None:
+    # Regression guard for issue #6: a native build on a GFNI/AVX-512 host
+    # bakes those instructions into libggml-cpu.so, which then SIGILLs on
+    # machines without them. The script must say so before building.
+    native = _run(tmp_path, gpu_caps=["8.6"])
+    assert native.returncode == 0, native.stderr
+    assert "warning: native CPU build (no --portable)" in native.stderr
+    assert "pass --portable" in native.stderr
+
+    portable = _run(tmp_path, "--portable", gpu_caps=["8.6"])
+    assert portable.returncode == 0, portable.stderr
+    assert "warning: native CPU build" not in portable.stderr
+
+    # An explicit -DGGML_NATIVE=OFF via --cmake-arg is the same opt-out.
+    explicit = _run(tmp_path, "--cmake-arg", "-DGGML_NATIVE=OFF", gpu_caps=["8.6"])
+    assert explicit.returncode == 0, explicit.stderr
+    assert "warning: native CPU build" not in explicit.stderr
