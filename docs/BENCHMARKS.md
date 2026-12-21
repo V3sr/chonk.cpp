@@ -183,6 +183,36 @@ We kept the per-layer embedding table in host RAM. We generated 512 tokens per p
 | Short Python function | 46 | 220.20 |
 | Separate edit | 616 | 247.26 |
 
+## Community RTX 4070 12 GB (64 GB DDR5, Linux CUDA `sm_89`)
+
+Contributed Linux `sm_89` measurements on a personal desktop: NVIDIA GeForce RTX 4070 (`12,282 MiB` VRAM, driver `620.85.02`), Intel Core i5-12600K, 64 GB DDR5 (`61 GiB` reported), Linux `7.3.9-1-cachyos`. All runs used `NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE` (`45,696 MiB` MoE experts across 28 layers), `q8_0` KV cache, and `MemorySwapMax=0` (`swap_peak=0`). Because the pack and host differ from the Vast `Q8_0-MXFP4` tables above, these numbers are kept separate.
+
+### Stock `V3sr/chonk.cpp` v2.0.0 vs `carteakey/megachonk`
+
+`MegaChonk` ([`carteakey/megachonk`](https://github.com/carteakey/megachonk)) is a tongue-in-cheek name for our personal RTX 4070 Ada `sm_89` fork of `chonk.cpp`, adding `llama.cpp#35314` (`mm-small-k`), `#33995`, `#34667`, `#35301`, `#35356`, partial `CUDA_Host` layer pinning, and `#13` (`--mmproj-on-demand`).
+
+| Build / Profile | Context | `-ub` | Slots | Steady Decode | Peak Decode | PP2K | PP4K | PP16K | Peak VRAM | Swap |
+| - | - | - | - | - | - | - | - | - | - | - |
+| Stock v2.0.0 (`2f2ac13` + `#35176`), `BORROW=0`, no draft | 131072 | 2048 | 1,183 | 41.29 t/s | 45.74 t/s | 573.3 t/s | 645.0 t/s | 741.7 t/s | 11,693 MiB | 0 |
+| Stock v2.0.0 (`2f2ac13` + `#35176`), `BORROW=0`, no draft | 131072 | 4096 | 771 | 36.59 t/s | 40.03 t/s | 744.1 t/s | 835.4 t/s | 981.9 t/s | 11,713 MiB | 0 |
+| MegaChonk 6K burst (`BORROW=1`, streaming prefill) | 6144 | 4096 | 2,075 | 51.59 t/s | 54.41 t/s | 1,029.4 t/s | 1,209.8 t/s | n/a | 11,777 MiB | 0 |
+| MegaChonk 128K daily (`v2.0.0` + `#35314` + partial-pin, `BORROW=0`) | 131072 | 2048 | 1,183 | 42.33 t/s | 44.25 t/s | n/a | 671.8 t/s | 791.5 t/s | 11,605 MiB | 0 |
+| MegaChonk 128K max-prefill (`76a8362`, `BORROW=0`) | 131072 | 4096 | 771 | 37.08 t/s | 38.37 t/s | 793.8 t/s | 887.7 t/s | 1,056.6 t/s | 11,655 MiB | 0 |
+| MegaChonk 128K partial-pin 24/28 (needle run, `10.3 GiB` min free RAM) | 131072 | 512 | n/a | 39.50 t/s | n/a | n/a | n/a | 323.7 t/s (130K) | 11,377 MiB | 0 |
+
+*Notes on table rows.* PP4K used 4,325 prompt tokens and PP16K used 18,302 prompt tokens. The MegaChonk 6K burst booted in `27.8 s` (`328.3 t/s` `pp512`), and the MegaChonk 128K daily driver improved substantially over `-ub 512` (`323.8 t/s` `pp4096` / `333.0 t/s` `pp16k`). On needle checks, the MegaChonk partial-pin `24/28` run retrieved a 129,999-token needle exactly at 98.05% depth (`39.50 t/s` decode, `323.7 t/s` prefill, `10,266 MiB` min free RAM). On stock v2.0.0 (`-ub 2048`), the 22K needle probe ran under `CHONK_TURBO=1` and retrieved `COBALT-4419` exactly at 21,370 tokens (`726.9 t/s` prefill, `34.39 t/s` decode).
+
+**4,088-position KLD vs `llama.cpp` f16 KV (`8` chunks x `n_ctx=1024`, same `MXFP4_MOE` GGUF):**
+
+- Stock v2.0.0 (`2f2ac13` + `#35176`, `q8_0` KV): `0.002872 ± 0.000112`, median `0.000671`, `Same top p: 97.896 ± 0.224%`.
+- MegaChonk (`q8_0` KV, identical in full-pin and partial-pin `24/28`): `0.002763 ± 0.000109`, median `0.000619`, `Same top p: 98.043 ± 0.217%`.
+
+### Notes for other 12 GB owners
+
+- **`CHONK_TURBO=1` regressed 12 GB Ada decode.** On stock v2.0.0 at `-c 131072`, steady decode fell from `41.29` to `34.82 t/s` at `-ub 2048` and from `36.59` to `30.69 t/s` at `-ub 4096`. Keep it off on 12 GB GPUs.
+- **Drafting trade-offs on 12 GB.** Adding the `1.80 GiB` MTP draft plus `--spec-rs-seq-max 31` squeezed the MoE cache to `403-832` slots and slowed decode to `23.8-33.8 t/s` versus `42.3-51.6 t/s` without a draft (and both MTP arms dropped connection mid-sweep). `--spec-type ngram-mod` alone raised repeated warm code to `55.34 t/s`, though diverse steady decode dropped to `35.55 t/s` at `889` slots.
+- **PR `#13` (`--mmproj-on-demand`) + `#35356` interaction.** On-demand loading encoded a 512x512 PNG on GPU in `1.56 s` warm (`3.78 s` cold) with only a `+176 MiB` peak VRAM spike over post-load (`8,245` to `8,421 MiB`; `+256 MiB` over `8,165 MiB` idle). However, `--moe-cache-fit` with `#35356` still reserves the full worst-case `mmproj` VRAM (`3,219 MiB`, raising the partial-pin reserve from `6,144` to `9,444 MiB`), shrinking the 12 GB MoE cache to `171` slots even when the projector is loaded on demand.
+
 ## Published comparisons
 
 ### What Strata measured
