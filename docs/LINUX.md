@@ -21,6 +21,7 @@ Options:
 | `--cuda-archs all` | Build the release arch set `75;86;89;120a-real` |
 | `--cuda-archs "86;89"` | Build an explicit CMake arch list |
 | `--v1.2`, `--v2` | Also apply `patches/chonk-v2-broadening.patch` and `patches/chonk-v2-sniper-strikes.patch` |
+| `--v2.0` | Apply `patches/chonk-v2.0.patch`, then `patches/nemochonk-sparse-fattn.patch` (the ggml-org/llama.cpp#35176 backport) |
 | `--no-fetch` | Build an existing `--src` tree as-is |
 | `--vulkan` | Build the Vulkan backend instead of CUDA |
 | `--bundle-cuda-libs` | Copy cudart, cuBLAS and NCCL next to the binaries, for hosts with only the driver |
@@ -41,7 +42,7 @@ podman run --rm -v "$PWD":/src:Z localhost/chonk-linux-build:cuda12.8 --cuda-arc
 
 The container always runs with `--bundle-cuda-libs`, so the CUDA runtime from the image (about 1 GB, mostly cuBLASLt) is copied into `llama_src/build/bin` and the host needs nothing but the NVIDIA driver.
 
-Arguments after the image name go to `build_linux_cuda.sh`, so `--v2`, `--vulkan` (needs the Vulkan SDK, not in this image) and the rest work as above. Without GPU passthrough there is no `nvidia-smi` in the container, so pass `--cuda-archs` for your card (`86` for a 3090, `89` for a 4090, `120a-real` for a 5090). Leave it out and you get the full release set `75;86;89;120a-real`, which works everywhere but takes longer to build.
+Arguments after the image name go to `build_linux_cuda.sh`, so `--v2`, `--v2.0`, `--vulkan` (needs the Vulkan SDK, not in this image) and the rest work as above. Without GPU passthrough there is no `nvidia-smi` in the container, so pass `--cuda-archs` for your card (`86` for a 3090, `89` for a 4090, `120a-real` for a 5090). Leave it out and you get the full release set `75;86;89;120a-real`, which works everywhere but takes longer to build.
 
 Docker works the same way: replace `podman` with `docker`, drop the `:Z` and add `--user "$(id -u):$(id -g)"` so the build output isn't owned by root.
 

@@ -34,8 +34,19 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Fetch pinned llama.cpp base for patch apply tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init llama_src
+          git -C llama_src remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama_src fetch --depth 1 origin 80ca635e13fe0baadbb82861e5937b0400ce7ba2
+          git -C llama_src checkout --detach FETCH_HEAD
+
       - name: Run CPU-only test suite
         shell: bash
+        env:
+          CHONK_LLAMA_SRC: ${{ github.workspace }}/llama_src
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends fonts-dejavu-core

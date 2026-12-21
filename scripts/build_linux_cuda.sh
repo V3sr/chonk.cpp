@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Build chonk.cpp on Linux from source.
 #
-# Fetches llama.cpp at the pinned base commit, applies release_bundle/chonk-v1.1.patch
-# (and optionally patches/chonk-v2-broadening.patch + patches/chonk-v2-sniper-strikes.patch),
+# Fetches llama.cpp at the pinned base commit, applies the selected release patches
+# (v1.1, the optional v1.2 stack, or consolidated v2.0 + NemoChonk sparse attention),
 # then builds llama-server, llama-cli and llama-perplexity with CUDA (or Vulkan).
 #
 # Usage:
@@ -25,6 +25,7 @@ V1_PATCH="${ROOT_DIR}/release_bundle/chonk-v1.1.patch"
 V2_PATCH="${ROOT_DIR}/patches/chonk-v2-broadening.patch"
 V2_SNIPER_PATCH="${ROOT_DIR}/patches/chonk-v2-sniper-strikes.patch"
 V2_0_PATCH="${ROOT_DIR}/patches/chonk-v2.0.patch"
+NEMOCHONK_SPARSE_PATCH="${ROOT_DIR}/patches/nemochonk-sparse-fattn.patch"
 
 SRC_DIR="${ROOT_DIR}/llama_src"
 BUILD_DIR=""
@@ -51,7 +52,8 @@ Options:
   --cuda-archs ARCHS   auto (default, from nvidia-smi), all, native, or a CMake list like "86;89"
   --build-type TYPE    CMake build type (default: Release)
   --v1.2, --v2         Also apply patches/chonk-v2-broadening.patch and patches/chonk-v2-sniper-strikes.patch on top of v1.1
-  --v2.0               Apply consolidated patches/chonk-v2.0.patch (engine 2f2ac13) directly onto pinned base
+  --v2.0               Apply consolidated patches/chonk-v2.0.patch (engine 2f2ac13) and
+                       patches/nemochonk-sparse-fattn.patch directly onto pinned base
   --no-fetch           Use --src as-is: no clone, no SHA check, no patching
   --vulkan             Build the Vulkan backend instead of CUDA
   --portable           Build a portable x86-64 AVX2/FMA CPU backend (-DGGML_NATIVE=OFF,
@@ -191,6 +193,53 @@ apply_patch() {
   echo "Applied: $(basename -- "${patch}")"
 }
 
+# Verify both chonk-v2.0.patch and nemochonk-sparse-fattn.patch are applied.
+# The sparse patch modifies hunks inside files also touched by chonk-v2.0.patch,
+# so a direct reverse-check of chonk-v2.0.patch fails on the combined tree.
+# Reverse the sparse patch in a temp copy of only its files, then verify
+# chonk-v2.0.patch in full across the temp copy and SRC_DIR without mutating SRC_DIR.
+is_v2_0_and_sparse_applied() {
+  local sparse_files=()
+  local sparse_file
+  while IFS= read -r sparse_file; do
+    [[ -n "${sparse_file}" ]] && sparse_files+=("${sparse_file}")
+  done < <(sed -n 's|^diff --git a/\(.*\) b/.*|\1|p' "${NEMOCHONK_SPARSE_PATCH}")
+
+  if [[ "${#sparse_files[@]}" -eq 0 ]]; then
+    return 1
+  fi
+
+  local exclude_args=()
+  local include_args=()
+  local check_tmp=""
+  check_tmp="$(mktemp -d)"
+
+  local rc=1
+  if git init -q "${check_tmp}"; then
+    local f
+    local copy_ok=1
+    for f in "${sparse_files[@]}"; do
+      if [[ ! -f "${SRC_DIR}/${f}" ]]; then
+        copy_ok=0
+        break
+      fi
+      exclude_args+=("--exclude=${f}")
+      include_args+=("--include=${f}")
+      mkdir -p -- "${check_tmp}/$(dirname -- "${f}")"
+      cp -- "${SRC_DIR}/${f}" "${check_tmp}/${f}"
+    done
+    if [[ "${copy_ok}" -eq 1 ]] \
+      && git -C "${check_tmp}" apply --reverse "${NEMOCHONK_SPARSE_PATCH}" >/dev/null 2>&1 \
+      && git -C "${check_tmp}" apply --reverse --check "${include_args[@]}" "${V2_0_PATCH}" >/dev/null 2>&1 \
+      && git -C "${SRC_DIR}" apply --reverse --check "${exclude_args[@]}" "${V2_0_PATCH}" >/dev/null 2>&1; then
+      rc=0
+    fi
+  fi
+
+  rm -rf -- "${check_tmp}"
+  return "${rc}"
+}
+
 prepare_source() {
   need git "Install git to fetch llama.cpp."
   if [[ ! -d "${SRC_DIR}/.git" ]]; then
@@ -215,8 +264,23 @@ prepare_source() {
     fi
   fi
 
+  if [[ "${APPLY_V2_0}" -eq 1 && "${DRY_RUN}" -eq 0 ]] && git -C "${SRC_DIR}" apply --reverse --check "${NEMOCHONK_SPARSE_PATCH}" >/dev/null 2>&1; then
+    if [[ ! -f "${V2_0_PATCH}" ]]; then
+      echo "error: patch not found: ${V2_0_PATCH}" >&2
+      exit 1
+    fi
+    if is_v2_0_and_sparse_applied; then
+      echo "Already applied: $(basename -- "${V2_0_PATCH}") + $(basename -- "${NEMOCHONK_SPARSE_PATCH}")"
+      return 0
+    fi
+    echo "error: $(basename -- "${NEMOCHONK_SPARSE_PATCH}") appears applied in ${SRC_DIR}, but $(basename -- "${V2_0_PATCH}") is not completely applied." >&2
+    echo "       Reset or remove ${SRC_DIR} and re-run --v2.0 from the clean pinned base." >&2
+    exit 1
+  fi
+
   if [[ "${APPLY_V2_0}" -eq 1 ]]; then
     apply_patch "${V2_0_PATCH}" nowarn
+    apply_patch "${NEMOCHONK_SPARSE_PATCH}" error
     return 0
   fi
 

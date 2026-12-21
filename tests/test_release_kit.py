@@ -110,6 +110,21 @@ def test_release_workflow_yaml_and_schema() -> None:
     assert "git -C llama_src apply --whitespace=error --check" in step_runs
     assert "patches/chonk-v2-broadening.patch" in step_runs
     assert "patches/chonk-v2-sniper-strikes.patch" in step_runs
+    assert "patches/chonk-v2.0.patch" in step_runs
+    assert "patches/nemochonk-sparse-fattn.patch" in step_runs
+    assert step_runs.count("apply_nemochonk_sparse_fattn") == 2
+    assert "3f0ad35bb9148786c13787897559a0ffa96b9cd20de8777c6e2b6277cc573fe0" not in step_runs
+    linux_pkg = next(s["run"] for s in build_steps if s.get("name") == "Stage and package bundle (Linux)")
+    win_pkg = next(s["run"] for s in build_steps if s.get("name") == "Stage and package bundle (Windows)")
+    assert 'if [[ "${{ needs.resolve-config.outputs.use_v2_0 }}" == "true" ]]; then' in linux_pkg
+    assert "sha256sum patches/nemochonk-sparse-fattn.patch" in linux_pkg
+    assert 'echo "nemochonk_sparse_fattn_sha256=${SPARSE_SHA256}" >> "${STAGE}/BUNDLE_INFO.txt"' in linux_pkg
+    assert 'if ("${{ needs.resolve-config.outputs.use_v2_0 }}" -eq "true") {' in win_pkg
+    assert 'Get-FileHash -Algorithm SHA256 "patches/nemochonk-sparse-fattn.patch"' in win_pkg
+    assert 'Add-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Value "nemochonk_sparse_fattn_sha256=$sparseSha256"' in win_pkg
+    patch_step = next(s for s in build_steps if s.get("name") == "Verify and apply chonk patches")
+    patch_run = patch_step["run"]
+    assert patch_run.index("patches/chonk-v2.0.patch") < patch_run.index("patches/nemochonk-sparse-fattn.patch")
     assert "-DGGML_VULKAN=ON" in step_runs
     assert "LLAMA_NEMOCHONK_GDP3=0" in step_runs
     assert any(u.startswith("actions/cache@") for u in step_uses)

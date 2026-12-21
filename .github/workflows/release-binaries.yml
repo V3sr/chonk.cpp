@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       use_v2_0_engine:
-        description: "Apply consolidated patches/chonk-v2.0.patch (2f2ac13) on top of pinned base (true for v2.0+, false for v1.1/v1.2 hotfix)"
+        description: "Apply consolidated patches/chonk-v2.0.patch (2f2ac13) + NemoChonk sparse attention on top of pinned base (true for v2.0+, false for v1.1/v1.2 hotfix)"
         required: false
         type: boolean
         default: true
@@ -61,8 +61,19 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Fetch pinned llama.cpp base for patch apply tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init llama_src
+          git -C llama_src remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama_src fetch --depth 1 origin "${LLAMA_CPP_BASE_SHA}"
+          git -C llama_src checkout --detach FETCH_HEAD
+
       - name: Run CPU-only test suite
         shell: bash
+        env:
+          CHONK_LLAMA_SRC: ${{ github.workspace }}/llama_src
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends fonts-dejavu-core
@@ -164,7 +175,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ needs.resolve-config.outputs.use_v2_0 }}-${{ needs.resolve-config.outputs.apply_v2 }}-${{ hashFiles('patches/chonk-v2.0.patch', 'release_bundle/chonk-v1.1.patch', 'patches/chonk-v2-broadening.patch', 'patches/chonk-v2-sniper-strikes.patch') }}
+          key: ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ needs.resolve-config.outputs.use_v2_0 }}-${{ needs.resolve-config.outputs.apply_v2 }}-${{ hashFiles('patches/chonk-v2.0.patch', 'patches/nemochonk-sparse-fattn.patch', 'release_bundle/chonk-v1.1.patch', 'patches/chonk-v2-broadening.patch', 'patches/chonk-v2-sniper-strikes.patch') }}
           restore-keys: |
             ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-
 
@@ -304,6 +315,9 @@ jobs:
             echo "Checking patches/chonk-v2.0.patch (engine ${CHONK_ENGINE_COMMIT})..."
             git -C llama_src apply --whitespace=nowarn --check "${GITHUB_WORKSPACE}/patches/chonk-v2.0.patch"
             git -C llama_src apply --whitespace=nowarn "${GITHUB_WORKSPACE}/patches/chonk-v2.0.patch"
+            echo "Checking patches/nemochonk-sparse-fattn.patch..."
+            git -C llama_src apply --whitespace=error --check "${GITHUB_WORKSPACE}/patches/nemochonk-sparse-fattn.patch"
+            git -C llama_src apply --whitespace=error "${GITHUB_WORKSPACE}/patches/nemochonk-sparse-fattn.patch"
           else
             echo "Checking release_bundle/chonk-v1.1.patch..."
             git -C llama_src apply --whitespace=nowarn --check "${GITHUB_WORKSPACE}/release_bundle/chonk-v1.1.patch"
@@ -470,10 +484,15 @@ jobs:
           llama_cpp_base=${LLAMA_CPP_BASE_SHA}
           engine_commit=${CHONK_ENGINE_COMMIT}
           use_v2_0_engine=${{ needs.resolve-config.outputs.use_v2_0 }}
+          apply_nemochonk_sparse_fattn=${{ needs.resolve-config.outputs.use_v2_0 }}
           apply_v2_broadening=${{ needs.resolve-config.outputs.apply_v2 }}
           apply_v2_sniper=${{ needs.resolve-config.outputs.apply_v2 }}
           cuda_archs=${CUDA_ARCHS}
           EOF
+          if [[ "${{ needs.resolve-config.outputs.use_v2_0 }}" == "true" ]]; then
+            SPARSE_SHA256="$(sha256sum patches/nemochonk-sparse-fattn.patch | awk '{print $1}')"
+            echo "nemochonk_sparse_fattn_sha256=${SPARSE_SHA256}" >> "${STAGE}/BUNDLE_INFO.txt"
+          fi
 
           tar --sort=name --owner=0 --group=0 --numeric-owner -C dist -czf "dist/${BUNDLE_NAME}.tar.gz" "${BUNDLE_NAME}"
           rm -rf "${STAGE}"
@@ -546,10 +565,15 @@ jobs:
           llama_cpp_base=$env:LLAMA_CPP_BASE_SHA
           engine_commit=$env:CHONK_ENGINE_COMMIT
           use_v2_0_engine=${{ needs.resolve-config.outputs.use_v2_0 }}
+          apply_nemochonk_sparse_fattn=${{ needs.resolve-config.outputs.use_v2_0 }}
           apply_v2_broadening=${{ needs.resolve-config.outputs.apply_v2 }}
           apply_v2_sniper=${{ needs.resolve-config.outputs.apply_v2 }}
           cuda_archs=$env:CUDA_ARCHS
           "@ | Set-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Encoding UTF8
+          if ("${{ needs.resolve-config.outputs.use_v2_0 }}" -eq "true") {
+            $sparseSha256 = (Get-FileHash -Algorithm SHA256 "patches/nemochonk-sparse-fattn.patch").Hash.ToLowerInvariant()
+            Add-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Value "nemochonk_sparse_fattn_sha256=$sparseSha256" -Encoding UTF8
+          }
 
           $zipPath = Join-Path "dist" "$bundleName.zip"
           Compress-Archive -Path $stage -DestinationPath $zipPath -CompressionLevel Optimal -Force
