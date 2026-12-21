@@ -25,6 +25,7 @@ V1_PATCH="${ROOT_DIR}/release_bundle/chonk-v1.1.patch"
 V2_PATCH="${ROOT_DIR}/patches/chonk-v2-broadening.patch"
 V2_SNIPER_PATCH="${ROOT_DIR}/patches/chonk-v2-sniper-strikes.patch"
 V2_0_PATCH="${ROOT_DIR}/patches/chonk-v2.0.patch"
+V2_0_MMPROJ_PATCH="${ROOT_DIR}/patches/chonk-v2.0-mmproj-on-demand.patch"
 
 SRC_DIR="${ROOT_DIR}/llama_src"
 BUILD_DIR=""
@@ -217,6 +218,7 @@ prepare_source() {
 
   if [[ "${APPLY_V2_0}" -eq 1 ]]; then
     apply_patch "${V2_0_PATCH}" nowarn
+    apply_patch "${V2_0_MMPROJ_PATCH}" error
     return 0
   fi
 

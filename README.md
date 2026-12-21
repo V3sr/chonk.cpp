@@ -54,7 +54,7 @@ When `GET /health` on port `8080` returns HTTP 200, the server is ready.
 </details>
 <details><summary>Vision commands for NemoChonk and Qwen4</summary>
 
-Run one server at a time without a draft. Add `--no-mmproj-offload` to run the image encoder on CPU.
+Run one server at a time without a draft. Add `--no-mmproj-offload` to run the image encoder on CPU, or set `LLAMA_ARG_MMPROJ_ON_DEMAND=1` to run it on the GPU without keeping the projector in VRAM between images.
 ```text
 chonk -m NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --mmproj mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf -c 8192 -np 1
 ```

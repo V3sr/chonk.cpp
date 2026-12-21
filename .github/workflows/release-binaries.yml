@@ -304,6 +304,7 @@ jobs:
             echo "Checking patches/chonk-v2.0.patch (engine ${CHONK_ENGINE_COMMIT})..."
             git -C llama_src apply --whitespace=nowarn --check "${GITHUB_WORKSPACE}/patches/chonk-v2.0.patch"
             git -C llama_src apply --whitespace=nowarn "${GITHUB_WORKSPACE}/patches/chonk-v2.0.patch"
+            git -C llama_src apply --whitespace=error "${GITHUB_WORKSPACE}/patches/chonk-v2.0-mmproj-on-demand.patch"
           else
             echo "Checking release_bundle/chonk-v1.1.patch..."
             git -C llama_src apply --whitespace=nowarn --check "${GITHUB_WORKSPACE}/release_bundle/chonk-v1.1.patch"

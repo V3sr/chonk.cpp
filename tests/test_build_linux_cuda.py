@@ -327,8 +327,9 @@ def test_v2_0_flag_applies_consolidated_patch_and_enables_cuda_v2_flags(tmp_path
     lines = _ok(_run(tmp_path, "--v2.0", "--portable", "--cuda-archs", "all", gpu_caps=["8.6"]))
     cmds = _cmd_lines(lines)
     applies = [c for c in cmds if " apply " in c]
-    assert len(applies) == 1
+    assert len(applies) == 2
     assert applies[0].endswith("patches/chonk-v2.0.patch")
+    assert applies[1].endswith("patches/chonk-v2.0-mmproj-on-demand.patch")
 
     cfg = _configure_line(lines)
     assert "-DLLAMA_BUILD_COMMIT=2f2ac13f27b785c79689b4f5bd628d173b51230e" in cfg

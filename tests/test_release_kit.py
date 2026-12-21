@@ -428,6 +428,7 @@ def test_release_workflow_v2_0_engine_p0_p1_gates() -> None:
     build_steps = data["jobs"]["build"]["steps"]
     step_runs = "\n".join(s.get("run", "") for s in build_steps)
     assert "patches/chonk-v2.0.patch" in step_runs
+    assert "patches/chonk-v2.0-mmproj-on-demand.patch" in step_runs
     assert "-DCHONK_SM120A_MXFP4_TC=ON" in step_runs
     assert "-DCMAKE_DISABLE_FIND_PACKAGE_NCCL=ON" in step_runs
     assert "-DCMAKE_CUDA_FLAGS=--threads 0" in step_runs
