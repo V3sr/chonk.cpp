@@ -41,7 +41,7 @@ V2_0_STACK=(
 SRC_DIR="${ROOT_DIR}/llama_src"
 BUILD_DIR=""
 # Note: Blackwell FP4 Tensor Core MMA requires 120a-real (never bare 120) when CUDA >= 12.8.
-RELEASE_CUDA_ARCHS="75;86;89;120a-real"
+RELEASE_CUDA_ARCHS="75;80;86;89;120a-real"
 CUDA_ARCHS="${CMAKE_CUDA_ARCHITECTURES:-auto}"
 BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
 JOBS="${BUILD_JOBS:-$(nproc 2>/dev/null || echo 8)}"
@@ -65,6 +65,8 @@ Options:
   --v1.2, --v2         Also apply patches/chonk-v2-broadening.patch and patches/chonk-v2-sniper-strikes.patch on top of v1.1
   --v2.0               Apply consolidated patches/chonk-v2.0.patch (engine 2f2ac13) plus
                        v2.0.1/v2.0.2 fixes, sparse attention (#35176), and --mmproj-on-demand
+  --low-ram            Compatibility alias for --v2.0. Launcher flags --pin-experts and
+                       --disk-stream need the v2.1 engine patch, not a separate low-RAM patch
   --no-fetch           Use --src as-is: no clone, no SHA check, no patching
   --vulkan             Build the Vulkan backend instead of CUDA
   --portable           Build a portable x86-64 AVX2/FMA CPU backend (-DGGML_NATIVE=OFF,
@@ -95,7 +97,7 @@ while [[ $# -gt 0 ]]; do
     --build-type) BUILD_TYPE="$2"; shift 2 ;;
     -j|--jobs) JOBS="$2"; shift 2 ;;
     --v1.2|--v2) APPLY_V2=1; shift ;;
-    --v2.0) APPLY_V2_0=1; shift ;;
+    --v2.0|--low-ram) APPLY_V2_0=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --vulkan) USE_VULKAN=1; shift ;;
     --portable) PORTABLE=1; shift ;;

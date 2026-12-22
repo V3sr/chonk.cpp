@@ -18,10 +18,11 @@ Options:
 
 | Flag | Effect |
 | --- | --- |
-| `--cuda-archs all` | Build the release arch set `75;86;89;120a-real` |
+| `--cuda-archs all` | Build the release arch set `75;80;86;89;120a-real` |
 | `--cuda-archs "86;89"` | Build an explicit CMake arch list |
 | `--v1.2`, `--v2` | Also apply `patches/chonk-v2-broadening.patch` and `patches/chonk-v2-sniper-strikes.patch` |
-| `--v2.0` | Apply `patches/chonk-v2.0.patch`, `patches/chonk-v2.0.1-fixes.patch`, `patches/nemochonk-sparse-fattn.patch` (backport of `ggml-org/llama.cpp#35176`), and `patches/chonk-v2.0-mmproj-on-demand.patch` |
+| `--v2.0` | Apply `patches/chonk-v2.0.patch`, `patches/chonk-v2.0.1-fixes.patch`, `patches/nemochonk-sparse-fattn.patch` (backport of `ggml-org/llama.cpp#35176`), `patches/chonk-v2.0-mmproj-on-demand.patch`, and `patches/chonk-v2.0.2-fixes.patch` |
+| `--low-ram` | Compatibility alias for `--v2.0`. There is no separate low-RAM patch |
 | `--no-fetch` | Build an existing `--src` tree as-is |
 | `--vulkan` | Build the Vulkan backend instead of CUDA |
 | `--bundle-cuda-libs` | Copy cudart, cuBLAS and NCCL next to the binaries, for hosts with only the driver |
@@ -42,7 +43,7 @@ podman run --rm -v "$PWD":/src:Z localhost/chonk-linux-build:cuda12.8 --cuda-arc
 
 The container always runs with `--bundle-cuda-libs`, so the CUDA runtime from the image (about 1 GB, mostly cuBLASLt) is copied into `llama_src/build/bin` and the host needs nothing but the NVIDIA driver.
 
-Arguments after the image name go to `build_linux_cuda.sh`, so `--v2`, `--v2.0`, `--vulkan` (needs the Vulkan SDK, not in this image) and the rest work as above. Without GPU passthrough there is no `nvidia-smi` in the container, so pass `--cuda-archs` for your card (`86` for a 3090, `89` for a 4090, `120a-real` for a 5090). Leave it out and you get the full release set `75;86;89;120a-real`, which works everywhere but takes longer to build.
+Arguments after the image name go to `build_linux_cuda.sh`, so `--v2`, `--v2.0`, `--vulkan` (needs the Vulkan SDK, not in this image) and the rest work as above. Without GPU passthrough there is no `nvidia-smi` in the container, so pass `--cuda-archs` for your card (`86` for a 3090, `89` for a 4090, `120a-real` for a 5090). Leave it out and you get the full release set `75;80;86;89;120a-real`, which works everywhere but takes longer to build.
 
 Docker works the same way: replace `podman` with `docker`, drop the `:Z` and add `--user "$(id -u):$(id -g)"` so the build output isn't owned by root.
 
@@ -65,6 +66,70 @@ Download the [Q8_0-MXFP4 target and MTP-2 draft](https://huggingface.co/V3sr/Nem
 The server listens on `127.0.0.1:8080`. `run_chonk.sh` picks up `llama_src/build/bin` by default; pass `--bin-dir` for another location.
 
 The MoE experts (46,512 MiB for Q8_0-MXFP4) are pinned in system RAM, so 64 GB of RAM is the practical minimum. Close large applications before starting; with 64 GB the server leaves about 9 GiB free.
+
+## Less RAM than the model
+
+The default launch reads the whole model into RAM. A host with less RAM has two other modes. Both need the CUDA backend and a v2.1 or newer engine. The v2.1 engine patch contains the support, so the prebuilt binaries work and no extra build flag is needed. Older engines ignore both settings. Pass one of the two flags: the launcher rejects both together.
+
+| Launcher flag | Use it when | What runs |
+| --- | --- | --- |
+| `--pin-experts` | The experts fit in RAM, the whole file does not | Fast path: lookup and fill inside the GPU graph |
+| `--disk-stream` | The experts do not fit in RAM | Host lookup per layer, experts read from disk on demand |
+
+```bash
+./scripts/run_chonk.sh --pin-experts --cache-mib 7000 --model ...
+./scripts/run_chonk.sh --disk-stream --cache-mib 4000 --model ...
+```
+
+Both modes map the model file (`-lm mmap`). `--pin-experts` checks free RAM against the size of the expert tensors in the GGUF header. `--disk-stream` skips the RAM check. On the 96GB tier the experts live in VRAM, so both flags need `--force-cmoe` there.
+
+### `--pin-experts`
+
+The loader copies the MoE expert tensors into pinned host memory and leaves all other CPU-side weights mapped. Large lookup tables, for example the per-layer token embeddings of Qwen4-35B-A3B (10.7 GiB at Q4_K_M), stay on disk and in the page cache.
+
+The in-graph lookup needs experts that the GPU can read at their host address. Registering a read-only file mapping in place (`cudaHostRegister` with `cudaHostRegisterReadOnly`) does that on some systems. It fails with "operation not supported" where the device attribute `cudaDevAttrHostRegisterReadOnlySupported` is 0, seen with the NVIDIA open kernel module 620.85. The copy into pinned memory works on every system, Windows included.
+
+### `--disk-stream`
+
+The server reads experts from disk in two ways:
+
+- Decode and small batches read through the page cache, so the experts of the last tokens stay in RAM. Before a layer uploads its missing experts, the server asks the kernel to read them (`madvise(MADV_WILLNEED)`). The kernel reads them at full queue depth, and the upload does not wait on one page fault at a time.
+- A batch that uses more than three quarters of the experts of a layer reads them with direct I/O. That is faster for bulk data and does not push the decode experts out of the page cache.
+
+The in-graph lookup, the router-ahead prefetch and the v2.1 single-sweep prefill are off in this mode, because they need all experts in pinned RAM. Streaming prefill is also off while direct I/O is active.
+
+On Windows the read hints use `PrefetchVirtualMemory` and bulk reads use unbuffered I/O. This mode was only measured on Linux, so the launcher prints a warning on Windows.
+
+Run this mode without a draft model. Most of the decode time is the upload of missing experts to the GPU, at 6 to 7 GB/s on PCIe 3.0. Each draft token selects its own experts, and the server uploads the misses before it knows if the token is accepted. Without the draft, each pass uploads the experts of one token, and the VRAM of the draft goes to the MoE cache. The launcher prints a warning when `--disk-stream` and `--draft` come together.
+
+### Measurements
+
+Contributed with PR #10, on the v1.2 engine unless a note says otherwise. RTX 3060 12 GB, 31 GiB RAM, i9-10900KF, NVMe at 3.4 GB/s, 8K context.
+
+| Model and mode | Case | Result |
+| --- | --- | --- |
+| Qwen4-35B-A3B UD-Q4_K_M (32.8 GiB), `--pin-experts`, built-in MTP, 7.0 GiB MoE cache | Decode | 54 to 63 tok/s |
+| Same, 5.0 GiB MoE cache, separate MTP file | Decode | 49 to 59 tok/s |
+| Same model, `--disk-stream`, 3.0 GiB MoE cache | Decode | 29 to 36 tok/s |
+| NemoChonk-Nano-95B Q8_0-MXFP4 (49.7 GiB), `--disk-stream`, no draft, 4.6 GiB MoE cache, 32K context, `-ub 512` | Decode, 400 tokens | 12.5 to 13.6 tok/s |
+| Same, 4.0 to 4.6 GiB MoE cache | 45 LiveCodeBench v6 problems, 442,000 tokens | 13.3 tok/s median |
+| Same model, MTP-2, 2.0 GiB MoE cache, 32K context, `-ub 2048` | Decode, 400 tokens, same prompts | 7.1 to 8.0 tok/s |
+| Same model, MTP-2, 2.8 GiB MoE cache, 8K context | Decode, 64 tokens, cold page cache | 8.7 to 9.6 tok/s |
+| Same | Decode, 64 tokens, warm page cache | 11.5 to 13.9 tok/s |
+| Same model, MTP-2, `-b 2048 -ub 2048`, 2.4 GiB MoE cache | 4,742-token prompt from a cold start | 41 s, then 9.1 tok/s decode |
+| Same model, MTP-2, `-b 4096 -ub 4096`, 2.0 GiB MoE cache | 4,742-token prompt from a cold start | 31 s, then 7.8 tok/s decode |
+| NemoChonk without low-RAM support (`-lm auto`, MoE cache fit of 1,313 MiB, direct I/O) | Decode | 3.9 to 5.2 tok/s |
+
+Notes:
+
+- In disk-stream mode the MoE cache hit rate sets the speed. On the 95B model without a draft it was 62% at 3.4 GiB and 67% at 4.6 GiB. With MTP-2 and 2.0 GiB it was 43%.
+- Keep the launcher default `LLAMA_MOE_CACHE_EVICT_POLICY=class_lru` in disk-stream mode. On the v2.0 engine with a 4.0 GiB cache the hit rate was 63% with `class_lru` and `class_lru_mult`, 62% with `s3fifo`, and 46% with `wtinylfu`.
+- The measurements in the table are from the v1.2 engine. On the v2.0 engine the same host gave 9.7 to 12.5 tok/s in disk-stream mode with a 4.0 GiB cache. A 4.6 GiB cache does not load there with a 32K context.
+- Leave VRAM for the desktop. A 4.6 GiB cache left under 400 MiB free on the 12 GB card, and a browser could not draw its windows.
+- `--moe-cache-fit` can report "no room" on a 12 GB card when the desktop holds VRAM. Pass `--cache-mib`.
+- In disk-stream mode, decode speed follows the disk when the page cache is cold. The same host gave 5.9 tok/s cold with the disk at 870 MB/s.
+- Store the model without filesystem compression. On btrfs, use a directory with `chattr +C`.
+- `scripts/moe_trace_sim.py` replays a `LLAMA_MOE_CACHE_TRACE` file through a VRAM tier and a RAM tier. It shows the disk load for a given amount of RAM before you try it. Record the trace by starting `llama-server` directly, because the launcher removes that variable.
 
 ## Measured on Linux
 

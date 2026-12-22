@@ -24,7 +24,7 @@ import shlex
 import struct
 import subprocess
 import sys
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
 
 MODEL_FAMILIES: tuple[str, ...] = (
@@ -76,6 +76,9 @@ PERF_ENV_VARS = (
     "LLAMA_MOE_CACHE_TRACE",
     "LLAMA_GRAPH_REUSE_DISABLE",
     "GGML_CUDA_NO_PINNED",
+    # Owned by --disk-stream / --pin-experts. A stale value would undo the mode the user picked.
+    "LLAMA_MOE_CACHE_WILLNEED",
+    "LLAMA_MOE_PIN_EXPERTS",
 )
 
 REJECTED_CLI_FLAGS: tuple[str, ...] = (
@@ -354,6 +357,12 @@ def normalize_sm_arch(compute_cap: str) -> str:
     return raw
 
 
+def is_blackwell(compute_cap: str) -> bool:
+    """True for compute capability 12.0 and later. Unknown or overridden values count as older GPUs."""
+    m = re.fullmatch(r"(?:sm_)?(\d+)\.?\d[a-z]?", str(compute_cap).strip().lower())
+    return m is not None and int(m.group(1)) >= 12
+
+
 def parse_nvidia_smi_line(line: str, *, source: str = "nvidia-smi") -> GpuInfo:
     first = line.strip().splitlines()[0]
     parts = [p.strip() for p in first.split(",")]
@@ -500,89 +509,127 @@ _GGUF_ARCH_TO_FAMILY: dict[str, str] = {
 }
 
 
+_GGUF_SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+
+class _GgufHeader:
+    """Forward-only reader for a GGUF v2/v3 header. Raises on anything malformed."""
+
+    def __init__(self, fh: BinaryIO, file_size: int) -> None:
+        self.fh = fh
+        self.file_size = file_size
+        if fh.read(4) != b"GGUF":
+            raise ValueError("not a GGUF file")
+        version, self.n_tensors, self.n_kv = self.unpack("<IQQ")
+        if version not in (2, 3) or self.n_kv > 65536:
+            raise ValueError("unsupported GGUF header")
+
+    def unpack(self, fmt: str) -> tuple[Any, ...]:
+        size = struct.calcsize(fmt)
+        data = self.fh.read(size)
+        if len(data) != size:
+            raise EOFError("GGUF header is truncated")
+        return struct.unpack(fmt, data)
+
+    def skip_bytes(self, n: int) -> None:
+        if n < 0 or self.fh.tell() + n > self.file_size:
+            raise EOFError("GGUF seek beyond EOF")
+        self.fh.seek(n, os.SEEK_CUR)
+
+    def read_str(self) -> str:
+        (slen,) = self.unpack("<Q")
+        if slen > 1024 * 1024:
+            raise ValueError("unreasonable GGUF string length")
+        data = self.fh.read(slen)
+        if len(data) != slen:
+            raise EOFError("GGUF header is truncated")
+        return data.decode("utf-8", errors="replace")
+
+    def skip_str(self) -> None:
+        (slen,) = self.unpack("<Q")
+        if slen > 16 * 1024 * 1024:
+            raise ValueError("unreasonable GGUF string length")
+        self.skip_bytes(slen)
+
+    def skip_val(self, vtype: int) -> None:
+        if vtype in _GGUF_SCALAR_SIZES:
+            self.skip_bytes(_GGUF_SCALAR_SIZES[vtype])
+        elif vtype == 8:
+            self.skip_str()
+        elif vtype == 9:
+            elem_type, count = self.unpack("<IQ")
+            if elem_type in _GGUF_SCALAR_SIZES:
+                self.skip_bytes(_GGUF_SCALAR_SIZES[elem_type] * count)
+                return
+            if count > 1_000_000:
+                raise ValueError("unreasonable GGUF array")
+            for _ in range(count):
+                self.skip_val(elem_type)
+        else:
+            raise ValueError(f"unknown GGUF kv type {vtype}")
+
+
 def read_gguf_architecture(model_path: str | Path) -> str | None:
     """Read general.architecture from a local GGUF v2/v3 header, or None if unreadable."""
     p = Path(model_path)
     try:
         if not p.is_file():
             return None
-        file_size = p.stat().st_size
-        if file_size < 24:
-            return None
         with p.open("rb") as fh:
-            magic = fh.read(4)
-            if magic != b"GGUF":
-                return None
-            version, _n_tensors, n_kv = struct.unpack("<IQQ", fh.read(20))
-            if version not in (2, 3) or n_kv > 65536:
-                return None
-
-            scalar_sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-
-            def _skip_bytes(n: int) -> None:
-                pos = fh.tell()
-                if n < 0 or pos + n > file_size:
-                    raise EOFError("GGUF seek beyond EOF")
-                fh.seek(n, os.SEEK_CUR)
-
-            def _read_str() -> str:
-                raw_len = fh.read(8)
-                if len(raw_len) != 8:
-                    raise EOFError
-                (slen,) = struct.unpack("<Q", raw_len)
-                if slen > 1024 * 1024:
-                    raise ValueError("unreasonable GGUF string length")
-                data = fh.read(slen)
-                if len(data) != slen:
-                    raise EOFError
-                return data.decode("utf-8", errors="replace")
-
-            def _skip_str() -> None:
-                raw_len = fh.read(8)
-                if len(raw_len) != 8:
-                    raise EOFError
-                (slen,) = struct.unpack("<Q", raw_len)
-                if slen > 16 * 1024 * 1024:
-                    raise ValueError("unreasonable GGUF string length")
-                _skip_bytes(slen)
-
-            def _skip_val(vtype: int) -> None:
-                if vtype in scalar_sizes:
-                    _skip_bytes(scalar_sizes[vtype])
-                elif vtype == 8:
-                    _skip_str()
-                elif vtype == 9:
-                    raw_hdr = fh.read(12)
-                    if len(raw_hdr) != 12:
-                        raise EOFError
-                    elem_type, count = struct.unpack("<IQ", raw_hdr)
-                    if elem_type in scalar_sizes:
-                        _skip_bytes(scalar_sizes[elem_type] * count)
-                    elif elem_type == 8:
-                        if count > 1_000_000:
-                            raise ValueError("unreasonable GGUF string array")
-                        for _ in range(count):
-                            _skip_str()
-                    else:
-                        if count > 1_000_000:
-                            raise ValueError("unreasonable GGUF nested array")
-                        for _ in range(count):
-                            _skip_val(elem_type)
-                else:
-                    raise ValueError(f"unknown GGUF kv type {vtype}")
-
-            for _ in range(min(n_kv, 4096)):
-                key = _read_str()
-                raw_t = fh.read(4)
-                if len(raw_t) != 4:
-                    break
-                (vtype,) = struct.unpack("<I", raw_t)
+            header = _GgufHeader(fh, p.stat().st_size)
+            for _ in range(min(header.n_kv, 4096)):
+                key = header.read_str()
+                (vtype,) = header.unpack("<I")
                 if key == "general.architecture" and vtype == 8:
-                    return _read_str().strip().lower()
-                _skip_val(vtype)
+                    return header.read_str().strip().lower()
+                header.skip_val(vtype)
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+# The tensors that -cmoe keeps on the host (llm_ffn_exps_cpu_override in llama.cpp).
+_EXPERT_TENSOR_RE = re.compile(r"\.ffn_(up|down|gate|gate_up)_(ch|)exps")
+
+
+def read_gguf_expert_bytes(model_path: str | Path) -> int | None:
+    """Sum the file bytes of the MoE expert tensors, or None if the header is unreadable or has no experts."""
+    p = Path(model_path)
+    try:
+        if not p.is_file():
+            return None
+        file_size = p.stat().st_size
+        with p.open("rb") as fh:
+            header = _GgufHeader(fh, file_size)
+            if header.n_tensors > 1_000_000:
+                return None
+            alignment = 32
+            for _ in range(header.n_kv):
+                key = header.read_str()
+                (vtype,) = header.unpack("<I")
+                if key == "general.alignment" and vtype == 4:
+                    (alignment,) = header.unpack("<I")
+                else:
+                    header.skip_val(vtype)
+            tensors: list[tuple[int, bool]] = []
+            for _ in range(header.n_tensors):
+                name = header.read_str()
+                (n_dims,) = header.unpack("<I")
+                if n_dims > 8:
+                    return None
+                header.skip_bytes(8 * n_dims + 4)  # dimensions and ggml type
+                (offset,) = header.unpack("<Q")
+                tensors.append((offset, _EXPERT_TENSOR_RE.search(name) is not None))
+            data_size = file_size - (fh.tell() + alignment - 1) // alignment * alignment
+    except Exception:  # noqa: BLE001
+        return None
+
+    # A tensor ends where the next one starts, so no table of ggml type sizes is needed.
+    tensors.sort()
+    ends = [offset for offset, _ in tensors[1:]] + [data_size]
+    if not tensors or tensors[-1][0] > data_size:
+        return None
+    return sum(end - offset for (offset, is_expert), end in zip(tensors, ends) if is_expert) or None
 
 
 def detect_model_family(model_path: str | Path, override: str = "auto") -> str:
@@ -779,6 +826,40 @@ def _effective_spec_depth(profile: TierProfile, spec_depth: int | None) -> int:
     return min(depth, 1 if slots >= 11 else 2)
 
 
+def _nemochonk_prefill_env(*, blackwell: bool, disk_stream: bool) -> dict[str, str]:
+    """v2.1 NemoChonk prefill settings. The engine reads them as exact "1"/"0" strings."""
+    if disk_stream:
+        # The single sweep stages experts asynchronously, so it needs all of them in pinned RAM.
+        return {
+            "CHONK_PP_SINGLE_SWEEP": "0",
+            "CHONK_PP_SINGLE_SWEEP_GROUPED": "0",
+            "CHONK_SM120A_MXFP4_TC": "0",
+            "CHONK_PREFILL_Q8_MXFP8_TC": "0",
+            "CHONK_GDP3_MMA_MODE": "exact",
+        }
+    tensor_cores = "1" if blackwell else "0"
+    return {
+        "CHONK_PP_SINGLE_SWEEP": "1",
+        "CHONK_PP_SINGLE_SWEEP_GROUPED": "1",
+        "LLAMA_CHONK_BATCHED_PREFILL": "1",
+        "CHONK_GDP3_MMA": "1",
+        "CHONK_GDP3_V2": "1",
+        "CHONK_GDP3_FUSE_CONV_COPY": "1",
+        "CHONK_GDP3_FUSE_NORM": "1",
+        "CHONK_SWEEP_FUSE_HC": "1",
+        "CHONK_GDP3_STREAM_OVERLAP": "1",
+        "CHONK_INDEXER_TC": "1",
+        "CHONK_PP_SPARSE_FA_ALL_TILES": "1",
+        "CHONK_PP_SPARSE_FA_NCOLS1": "4",
+        "CHONK_PP_SPARSE_FA_GQA16": "1",
+        "CHONK_PP_DIRECT_TOPK_FA": "1",
+        "CHONK_DSA_RADIX_TOPK_2PASS": "1",
+        "CHONK_SM120A_MXFP4_TC": tensor_cores,
+        "CHONK_PREFILL_Q8_MXFP8_TC": tensor_cores,
+        "CHONK_GDP3_MMA_MODE": "bf16" if blackwell else "exact",
+    }
+
+
 def build_launch_env(
     profile: TierProfile,
     *,
@@ -789,6 +870,9 @@ def build_launch_env(
     ludicrous: bool = False,
     experimental_prefetch: bool = False,
     experimental_sniper: bool = False,
+    disk_stream: bool = False,
+    pin_experts: bool = False,
+    compute_cap: str = "unknown",
     temp: float = 0.0,
 ) -> dict[str, str]:
     if profile.backend == "vulkan":
@@ -847,8 +931,11 @@ def build_launch_env(
             "CHONK_DSA_RADIX_TOPK": "1",
             "CHONK_SM120_MXFP4_W4A4": "0",
             "CHONK_PP_LAYER_MAJOR": "0",
-            "CHONK_SM120A_MXFP4_TC": "0",
+            "CHONK_PREFILL_Q8_INT8_TC": "0",
+            "CHONK_MMQ_Q8_0_FAST_PREFILL": "0",
+            "CHONK_MULTI_SHAPE_GF_CACHE": "1",
         })
+        env.update(_nemochonk_prefill_env(blackwell=is_blackwell(compute_cap), disk_stream=disk_stream))
         if profile.default_n_parallel == 1 and has_draft and temp == 0:
             eff_depth = _effective_spec_depth(profile, spec_depth)
             last_bucket = 30 if profile.moe_cache_borrow == 1 else 31
@@ -860,6 +947,11 @@ def build_launch_env(
                 "LLAMA_SPEC_MTP_BUCKETS": ",".join(str(i) for i in range(1, eff_depth + 1)),
             })
 
+    if disk_stream:
+        env["LLAMA_MOE_CACHE_WILLNEED"] = "1"
+    if pin_experts:
+        env["LLAMA_MOE_PIN_EXPERTS"] = "1"
+
     return env
 
 
@@ -868,6 +960,15 @@ def _target_path(path: Path, os_name: str) -> str:
     if os_name == "linux":
         return str(PurePosixPath(raw.replace("\\", "/")))
     return str(PureWindowsPath(raw))
+
+
+def auto_ubatch(default_ubatch: int, ctx: int) -> int:
+    """Default -ub for a context size. Compute buffers grow with both, so long contexts need smaller tiles (#17)."""
+    if ctx >= 512 * 1024:
+        return min(default_ubatch, 512)
+    if ctx >= 128 * 1024:
+        return min(default_ubatch, 1024)
+    return default_ubatch
 
 
 def build_server_cmd(
@@ -888,6 +989,7 @@ def build_server_cmd(
     spec_depth: int | None = None,
     cache_mib: int = 0,
     jinja: bool = False,
+    map_model: bool = False,
     ludicrous: bool = False,
     no_warmup: bool = False,
     temp: float = 0.0,
@@ -912,7 +1014,7 @@ def build_server_cmd(
         threads = detect_physical_cores()
     server_bin = "llama-server.exe" if profile.os_name == "windows" else "llama-server"
     eff_ctx = profile.default_ctx if ctx is None else int(ctx)
-    eff_ubatch = profile.default_ubatch if ubatch is None else int(ubatch)
+    eff_ubatch = auto_ubatch(profile.default_ubatch, eff_ctx) if ubatch is None else int(ubatch)
     eff_batch = max(profile.default_batch, eff_ubatch)
     exe_path = _target_path(bin_dir, profile.os_name)
     exe_full = (
@@ -949,7 +1051,7 @@ def build_server_cmd(
     else:
         if profile.use_cmoe:
             cmd.append("-cmoe")
-        cmd.extend(["-lm", "none"])
+        cmd.extend(["-lm", "mmap" if map_model else "none"])
         if cache_mib > 0:
             cmd.extend(["--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.00"])
         elif profile.use_moe_cache_fit:
@@ -1104,6 +1206,8 @@ def create_launch_plan(
     force_cmoe: bool = False,
     experimental_prefetch: bool = False,
     experimental_sniper: bool = False,
+    disk_stream: bool = False,
+    pin_experts: bool = False,
     ludicrous: bool = False,
     no_warmup: bool = False,
     jinja: bool = False,
@@ -1115,6 +1219,10 @@ def create_launch_plan(
 ) -> LaunchPlan:
     os_name = detect_os(os_override)
     eff_backend = backend.strip().lower()
+    if disk_stream and pin_experts:
+        raise LaunchConfigError("--disk-stream and --pin-experts are two modes; pass one of them")
+    if (disk_stream or pin_experts) and eff_backend != "cuda":
+        raise LaunchConfigError("--disk-stream and --pin-experts need the CUDA MoE cache; use --backend cuda")
     # nvidia-smi ignores CUDA_VISIBLE_DEVICES. Size for logical device 0
     # while preserving the complete mask and its order for the server.
     mask = os.environ.get("CUDA_VISIBLE_DEVICES", "0") if gpu_index is None else str(gpu_index)
@@ -1139,6 +1247,10 @@ def create_launch_plan(
         cache_ram_mib=cache_ram_mib,
         vulkan_gpu_moe_layers=vulkan_gpu_moe_layers,
     )
+    if (disk_stream or pin_experts) and not profile.use_cmoe:
+        raise LaunchConfigError(
+            "--disk-stream and --pin-experts need experts in host RAM; add --force-cmoe on the 96GB resident tier"
+        )
     env = build_launch_env(
         profile,
         model_family=eff_family,
@@ -1148,6 +1260,9 @@ def create_launch_plan(
         ludicrous=ludicrous,
         experimental_prefetch=experimental_prefetch,
         experimental_sniper=experimental_sniper,
+        disk_stream=disk_stream,
+        pin_experts=pin_experts,
+        compute_cap=gpu.compute_cap,
         temp=temp,
     )
     cmd = build_server_cmd(
@@ -1167,6 +1282,7 @@ def create_launch_plan(
         spec_depth=spec_depth,
         cache_mib=cache_mib,
         jinja=jinja,
+        map_model=disk_stream or pin_experts,
         ludicrous=ludicrous,
         no_warmup=no_warmup,
         temp=temp,
@@ -1299,6 +1415,7 @@ def estimate_host_ram_bytes(
     draft: Path | None = None,
     mmproj: Path | None = None,
     no_mmproj_offload: bool = False,
+    pin_experts: bool = False,
 ) -> int | None:
     """Conservative estimate of host RAM llama-server will pin for this plan.
 
@@ -1310,6 +1427,10 @@ def estimate_host_ram_bytes(
     of weights on the CPU (~91%). We count the full target file size to stay on
     the safe side, plus the full draft (it's small and gets staged through host
     memory), the prompt cache (--cache-ram) and a fixed runtime overhead.
+
+    --pin-experts maps the file and copies only the experts into pinned RAM. The
+    mapped weights stay reclaimable, so only the experts count. When the GGUF
+    header gives no expert size we fall back to the full file size.
 
     96GB resident mode puts all weights in VRAM, so only draft + overhead count.
     Returns None when the target file can't be stat'ed (llama-server will report
@@ -1334,6 +1455,8 @@ def estimate_host_ram_bytes(
 
     experts_on_host = profile.backend == "vulkan" or profile.use_cmoe
     weights = target_bytes if experts_on_host else 0
+    if pin_experts and experts_on_host:
+        weights = read_gguf_expert_bytes(model) or target_bytes
     cache_ram = max(0, int(profile.cache_ram_mib)) * 1024 * 1024
     return weights + draft_bytes + mmproj_bytes + cache_ram + int(HOST_RAM_OVERHEAD_GIB * GIB)
 
@@ -1385,6 +1508,19 @@ def collect_launch_warnings(
             "(V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF)."
         )
 
+    if plan.env.get("LLAMA_MOE_CACHE_WILLNEED") == "1":
+        if "--spec-type" in plan.cmd:
+            warnings.append(
+                "warning: --disk-stream with a draft model uploads the experts of draft tokens that are then rejected. "
+                "Without --draft the freed VRAM can go to --cache-mib, which was faster on a 12 GB card."
+            )
+        if plan.os_name == "windows":
+            warnings.append(
+                "warning: --disk-stream was only measured on Linux. On Windows the read hints use "
+                "PrefetchVirtualMemory and bulk reads use unbuffered I/O, so speed can differ. "
+                "Use --pin-experts when the experts fit in RAM."
+            )
+
     if mmproj is not None and not no_mmproj_offload and plan.profile.tier in ("12GB", "16GB", "24GB", "32GB", "48GB"):
         warnings.append(
             f"warning: --mmproj on a {plan.profile.tier} GPU uses ~1.83 GiB (Q8_0) or ~3.38 GiB (BF16) of VRAM, "
@@ -1407,24 +1543,34 @@ def check_host_ram(
     """Raise LaunchConfigError if the host clearly can't hold the model.
 
     Returns a warning string when it fits but leaves little headroom, else None.
-    Skips silently (returns None) when either number is unknown.
+    Skips silently (returns None) when either number is unknown, and with
+    --disk-stream, which reads the experts from disk instead of holding them in RAM.
     """
+    if plan.env.get("LLAMA_MOE_CACHE_WILLNEED") == "1":
+        return None
+    pin_experts = plan.env.get("LLAMA_MOE_PIN_EXPERTS") == "1"
     required = estimate_host_ram_bytes(
         plan.profile,
         model=model,
         draft=draft,
         mmproj=mmproj,
         no_mmproj_offload=no_mmproj_offload,
+        pin_experts=pin_experts,
     )
     if required is None or available_bytes is None:
         return None
     req_gib = required / GIB
     avail_gib = available_bytes / GIB
     if available_bytes < required:
+        low_ram_hint = ""
+        if plan.backend == "cuda" and plan.profile.use_cmoe:
+            if not pin_experts:
+                low_ram_hint = "pass --pin-experts when the experts alone fit in RAM, "
+            low_ram_hint += "pass --disk-stream to read the experts from disk, "
         raise LaunchConfigError(
             f"not enough free RAM: this launch needs about {req_gib:.1f} GiB of host memory "
             f"(MoE experts are kept in pinned RAM) but only {avail_gib:.1f} GiB is available. "
-            "Close other applications, use a smaller quant, or pass --skip-ram-check to try anyway."
+            f"Close other applications, use a smaller quant, {low_ram_hint}or pass --skip-ram-check to try anyway."
         )
     headroom_gib = avail_gib - req_gib
     if headroom_gib < HOST_RAM_HEADROOM_WARN_GIB:
@@ -1460,7 +1606,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     p.add_argument("-c", "--ctx", type=int, default=None, help="Context size override")
-    p.add_argument("-ub", "--ubatch", type=int, default=None, help="Physical micro-batch size override (-ub)")
+    p.add_argument("-ub", "--ubatch", type=int, default=None, help="Physical micro-batch size override (-ub). "
+                   "Default: tier value, capped at 1024 from 128K context and 512 from 512K")
     p.add_argument(
         "-t", "--threads", type=int, default=None,
         help="CPU threads for -t/-tb (default: physical cores available to this process)",
@@ -1486,6 +1633,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Opt in to Sniper split-join and prefill stream lookahead kernels "
             "(4/4 bit-exact on RTX 3090 ABBA; kept opt-in)"
+        ),
+    )
+    p.add_argument(
+        "--disk-stream",
+        action="store_true",
+        help=(
+            "For hosts with less RAM than the model: mmap the experts and read them from disk. Decode reads "
+            "through the page cache with read hints, bulk prompt batches use direct I/O. Skips the RAM check. "
+            "Pass --cache-mib when the MoE cache fit finds no room"
+        ),
+    )
+    p.add_argument(
+        "--pin-experts",
+        action="store_true",
+        help=(
+            "For hosts where the experts fit in RAM but the whole model file does not: copy the experts "
+            "into pinned RAM and mmap the other weights. Keeps the in-graph MoE cache path"
         ),
     )
     p.add_argument(
@@ -1544,6 +1708,8 @@ def main(argv: list[str] | None = None) -> int:
             force_cmoe=args.force_cmoe,
             experimental_prefetch=args.experimental_prefetch,
             experimental_sniper=args.experimental_sniper,
+            disk_stream=args.disk_stream,
+            pin_experts=args.pin_experts,
             ludicrous=args.ludicrous,
             no_warmup=args.no_warmup,
             jinja=args.jinja,

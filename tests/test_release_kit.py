@@ -84,7 +84,7 @@ def test_release_workflow_yaml_and_schema() -> None:
 
     env = data["env"]
     assert env["LLAMA_CPP_BASE_SHA"] == "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
-    assert env["CUDA_ARCHS"] == "75;86;89;120a-real"
+    assert env["CUDA_ARCHS"] == "75;80;86;89;120a-real"
     assert env["CUDA_VERSION"].startswith("12.8")
 
     jobs = data["jobs"]

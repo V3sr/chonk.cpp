@@ -19,7 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_LINUX_SH = ROOT / "scripts" / "build_linux_cuda.sh"
 PINNED_SHA = "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
-RELEASE_ARCHS = "75;86;89;120a-real"
+RELEASE_ARCHS = "75;80;86;89;120a-real"
 
 BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(sys.platform == "win32" or BASH is None, reason="POSIX bash test")
@@ -353,6 +353,14 @@ def test_v2_0_flag_applies_v2_0_1_stack_and_enables_cuda_v2_flags(tmp_path: Path
     cfg_3090 = _configure_line(_ok(_run(tmp_path, "--v2.0", "--portable", gpu_caps=["8.6"])))
     assert "-DLLAMA_BUILD_COMMIT=2f2ac13f27b785c79689b4f5bd628d173b51230e" in cfg_3090
     assert "-DCHONK_SM120A_MXFP4_TC=ON" not in cfg_3090
+
+
+def test_low_ram_is_an_alias_for_v2_0(tmp_path: Path) -> None:
+    """Old --low-ram commands keep working and build the same tree. There is no separate low-RAM patch."""
+    v2_0 = _ok(_run(tmp_path, "--v2.0", gpu_caps=["8.6"]))
+    assert _ok(_run(tmp_path, "--low-ram", gpu_caps=["8.6"])) == v2_0
+    assert _ok(_run(tmp_path, "--v2.0", "--low-ram", gpu_caps=["8.6"])) == v2_0
+    assert not any("low-ram" in line for line in v2_0)
 
 
 def _find_pinned_llama_repo() -> Path | None:

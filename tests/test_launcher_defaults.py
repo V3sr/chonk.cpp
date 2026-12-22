@@ -266,6 +266,46 @@ def test_windows_print_cmd_round_trips(backend: str, vram: int) -> None:
     assert _ps_split(joined[2:]) == plan.cmd
 
 
+def test_disk_stream_maps_experts_and_enables_read_hints() -> None:
+    kw = dict(bin_dir=Path("/opt/chonk/bin"), model=Path("/models/nemochonk.gguf"), os_override="linux", vram_gib=12, threads=10)
+    default = cl.create_launch_plan(**kw)
+    stream = cl.create_launch_plan(disk_stream=True, **kw)
+
+    assert default.cmd[default.cmd.index("-lm") + 1] == "none"
+    assert "LLAMA_MOE_CACHE_WILLNEED" not in default.env
+    assert stream.cmd[stream.cmd.index("-lm") + 1] == "mmap"
+    assert stream.env["LLAMA_MOE_CACHE_WILLNEED"] == "1"
+
+
+def test_pin_experts_maps_the_model_and_pins_the_experts() -> None:
+    plan = cl.create_launch_plan(bin_dir=Path("/opt/chonk/bin"), model=Path("/models/qwen4-moe.gguf"), os_override="linux",
+                                 vram_gib=12, threads=10, pin_experts=True)
+
+    assert plan.cmd[plan.cmd.index("-lm") + 1] == "mmap"
+    assert plan.env["LLAMA_MOE_PIN_EXPERTS"] == "1"
+    assert "LLAMA_MOE_CACHE_WILLNEED" not in plan.env
+
+
+def test_low_ram_modes_exclude_each_other_and_need_cuda() -> None:
+    kw = dict(bin_dir=Path("/opt/chonk/bin"), model=Path("/models/nemochonk.gguf"), os_override="linux", vram_gib=12, threads=10)
+
+    with pytest.raises(cl.LaunchConfigError, match="pass one of them"):
+        cl.create_launch_plan(disk_stream=True, pin_experts=True, **kw)
+    for mode in ("disk_stream", "pin_experts"):
+        with pytest.raises(cl.LaunchConfigError, match="--backend cuda"):
+            cl.create_launch_plan(backend="vulkan", **{mode: True}, **kw)
+
+
+def test_disk_stream_warns_about_a_draft_model() -> None:
+    kw = dict(bin_dir=Path("/opt/chonk/bin"), model=Path("/models/nemochonk.gguf"), os_override="linux", vram_gib=12, threads=10,
+              disk_stream=True)
+    with_draft = cl.create_launch_plan(draft=Path("/models/mtp.gguf"), **kw)
+    without_draft = cl.create_launch_plan(**kw)
+
+    assert any("draft model" in w for w in cl.collect_launch_warnings(with_draft, model=kw["model"]))
+    assert not any("draft model" in w for w in cl.collect_launch_warnings(without_draft, model=kw["model"]))
+
+
 # ---------------------------------------------------------------------------
 # v2.0 flags: opt-in --ludicrous and multi-user -np 8 / 16 / 32 serving
 # ---------------------------------------------------------------------------
