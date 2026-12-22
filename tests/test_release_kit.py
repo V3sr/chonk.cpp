@@ -400,8 +400,6 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
     for target in rel_targets:
         if target.startswith(("http://", "https://")):
             continue
-        if target in RETIRED_PATCHES:
-            continue  # Known broken, see test_readme_does_not_link_retired_patches.
         assert (ROOT / target).exists(), f"Broken relative link in README.md: {target}"
 
     benchmarks_path = ROOT / "docs" / "BENCHMARKS.md"
@@ -474,9 +472,7 @@ def test_retired_patches_are_gone() -> None:
         assert "patches/chonk-v2.1.patch" in path.read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="README.md still links retired patches until its v2.1 refresh")
 def test_readme_does_not_link_retired_patches() -> None:
-    # When the refresh lands this test fails as XPASS(strict). Then delete the xfail mark above
-    # and the RETIRED_PATCHES exemption in test_roadmap_doc_clean_and_readme_links_valid.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert not [rel for rel in RETIRED_PATCHES if rel in readme]
+    assert "patches/chonk-v2.1.patch" in readme

@@ -1,4 +1,33 @@
-# chonk.cpp v2.0 benchmarks
+# chonk.cpp v2.1 & v2.0 benchmarks
+
+## v2.1 prefill and serving update (RTX 5090 & RTX 3090)
+
+v2.1 adds the layer-major grouped single-sweep prefill executor, 2nd-stream ping-pong `gdp3_v2` overlap, 4x Q-tile BF16 Tensor Core `lightning_indexer`, and Blackwell `cublasLt` MXFP8 (`VEC32_UE8M0`), all measured on NemoChonk-Nano-95B-A7B `Q8_0-MXFP4` with `-lm none`, `-c 36864`, `-b 32768`, `-ub 2048`.
+
+### RTX 5090 32 GB (Linux, PCIe 5.0 x16 54.3 GB/s, driver 595.99.02)
+
+| Arm (within-box, 0 errors) | PP16K (tok/s) | PP32K (tok/s) | PP32K Wall (ms) | WT2 Mean KL | 16/16 Exact |
+| - | - | - | - | - | - |
+| `rc3` exact oracle (control) | 8,964.54 | 9,582.07 | 3,419.7 | oracle | oracle |
+| v2.1 pure exact `Q8_0` (no MXFP8) | 9,670.28 | **10,644.37** | 3,078.4 | 0.000000 (PP32K) | 16/16 |
+| v2.1 Blackwell MXFP8 + exact `gdp3_v2` | 9,861.92 | **12,466.67** | 2,628.5 | **0.000000** (max 1e-6) | 16/16 |
+| v2.1 Blackwell MXFP8 + BF16 `gdp3_v2` | **11,287.92** | **12,809.03** | **2,558.2** | **0.000001** (max 2e-6) | 16/16 |
+
+*Host-variance note: within-box gain on this RTX 5090 host is +33.7% (9,582 to 12,809 tok/s, peak VRAM 20,226 MiB). On the same host with `--moe-cache-fit -fitt 2560` (20,209.6 MiB cache), single-user decode reached **764.57 tok/s** on Code Edit 2 (512/512 SHA exact), **575.97 tok/s** on Repeated 4K, and **563.38 tok/s** on Diverse 4K; multi-user serving reached **417.53 tok/s** (`-np 8`), **657.61 tok/s** (`-np 16`), and **812.01 tok/s** (`-np 32`, 22,552 MiB VRAM).*
+
+### RTX 3090 24 GB (Windows 11, PCIe 4.0 x16, Ryzen 9 9950X3D2, 64 GB RAM)
+
+| Arm (within-box, 0 errors) | PP32K (tok/s) | PP32K Wall (ms) | Peak VRAM (MiB) | WT2 Mean KL | 16/16 Exact |
+| - | - | - | - | - | - |
+| `rc3` exact oracle (control) | 3,236.17 | 10,125.6 | 17,900 | oracle | oracle |
+| v2.1 exact `Q8_0` (`exact` `gdp3_v2`) | **3,697.47** | 8,862.3 | 18,129 | **0.000000** (max 1e-6) | 16/16 |
+| v2.1 `bf16` `gdp3_v2` | **3,912.38** | 8,374.4 | 18,129 | **0.000000** (max 1e-6) | 16/16 |
+
+*With the full v2.1 combined launcher defaults enabled on RTX 3090 (`--moe-cache-fit -fitt 3776`), single-user decode matched **5/5 bit-exact greedy SHAs** (Code Edit 2: 214.28 tok/s, Warm: 95.08 tok/s) and bit-exact sampled SHAs (`temp=0.6, top_k=40`, 184.83 tok/s) with 0 errors.*
+
+---
+
+## v2.0 five-GPU baseline
 
 Build `2f2ac13f27b785c79689b4f5bd628d173b51230e`. The Linux runs used NemoChonk 95B Q8_0-MXFP4. Decode excludes prefill. Serving counts generated tokens over elapsed time, including prefill.
 
