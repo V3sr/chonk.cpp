@@ -21,7 +21,7 @@ ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 LLAMA_CPP_REPO="${LLAMA_CPP_REPO:-https://github.com/ggml-org/llama.cpp.git}"
 LLAMA_CPP_BASE_SHA="${LLAMA_CPP_BASE_SHA:-80ca635e13fe0baadbb82861e5937b0400ce7ba2}"
 # Engine commit that patches/chonk-v2.1.patch was exported from. Keep in sync with release-binaries.yml.
-CHONK_ENGINE_COMMIT="${CHONK_ENGINE_COMMIT:-364cd0dc9b9a047ce090eb26b98297d3c966882d}"
+CHONK_ENGINE_COMMIT="${CHONK_ENGINE_COMMIT:-6ad92682ab9fe8837d9d14f87e28de585bf8d00d}"
 CHONK_PATCH="${ROOT_DIR}/patches/chonk-v2.1.patch"
 
 SRC_DIR="${ROOT_DIR}/llama_src"
@@ -179,7 +179,7 @@ resolve_cuda_archs() {
 }
 
 # Apply the engine patch unless it is already applied (lets the script be re-run safely).
-# --whitespace=nowarn: two files in the patch end with a blank line.
+# --whitespace=error: the patch has no whitespace errors, keep it that way.
 apply_chonk_patch() {
   local name
   name="$(basename -- "${CHONK_PATCH}")"
@@ -188,19 +188,19 @@ apply_chonk_patch() {
     exit 1
   fi
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "+ git -C ${SRC_DIR} apply --whitespace=nowarn ${CHONK_PATCH}"
+    echo "+ git -C ${SRC_DIR} apply --whitespace=error ${CHONK_PATCH}"
     return 0
   fi
   if git -C "${SRC_DIR}" apply --reverse --check "${CHONK_PATCH}" >/dev/null 2>&1; then
     echo "Already applied: ${name}"
     return 0
   fi
-  if ! git -C "${SRC_DIR}" apply --whitespace=nowarn --check "${CHONK_PATCH}"; then
+  if ! git -C "${SRC_DIR}" apply --whitespace=error --check "${CHONK_PATCH}"; then
     echo "error: ${SRC_DIR} is partially patched, or was patched by an older chonk.cpp release." >&2
     echo "       Reset or remove ${SRC_DIR} and run this script again." >&2
     exit 1
   fi
-  git -C "${SRC_DIR}" apply --whitespace=nowarn "${CHONK_PATCH}"
+  git -C "${SRC_DIR}" apply --whitespace=error "${CHONK_PATCH}"
   echo "Applied: ${name}"
 }
 

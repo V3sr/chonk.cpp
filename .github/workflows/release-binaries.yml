@@ -25,7 +25,7 @@ permissions:
 env:
   LLAMA_CPP_BASE_SHA: "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
   # Engine commit that patches/chonk-v2.1.patch was exported from.
-  CHONK_ENGINE_COMMIT: "364cd0dc9b9a047ce090eb26b98297d3c966882d"
+  CHONK_ENGINE_COMMIT: "6ad92682ab9fe8837d9d14f87e28de585bf8d00d"
   CUDA_VERSION: "12.8.0"
   CUDA_ARCHS: "75;80;86;89;120a-real"
   VULKAN_VERSION: "1.4.357.0"
@@ -289,7 +289,7 @@ jobs:
             exit 1
           fi
 
-      # --whitespace=nowarn: two files in the patch end with a blank line.
+      # --whitespace=error: the patch has no whitespace errors, keep it that way.
       - name: Verify and apply chonk patch
         shell: bash
         run: |
@@ -297,8 +297,8 @@ jobs:
           git -C llama_src config core.longpaths true
           PATCH="${GITHUB_WORKSPACE}/patches/chonk-v2.1.patch"
           echo "Applying patches/chonk-v2.1.patch (engine ${CHONK_ENGINE_COMMIT})..."
-          git -C llama_src apply --whitespace=nowarn --check "${PATCH}"
-          git -C llama_src apply --whitespace=nowarn "${PATCH}"
+          git -C llama_src apply --whitespace=error --check "${PATCH}"
+          git -C llama_src apply --whitespace=error "${PATCH}"
 
       - name: Configure and build (Linux)
         if: matrix.platform == 'linux'

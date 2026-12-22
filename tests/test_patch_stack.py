@@ -91,7 +91,8 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
         "ggml/src/ggml-cuda/graph.cuh",
         "ggml/src/ggml-cuda/internal-ops.cu",
         "ggml/src/ggml-cuda/internal-ops.cuh",
-        "src/chonk-multiuser.h",
+        "src/chonk-prefill.h",
+        "src/chonk-runtime.h",
         "src/llama-context.cpp",
         "src/llama-graph.cpp",
         "src/llama-graph.h",
@@ -288,8 +289,8 @@ def test_patch_applies_and_reverses_cleanly_on_pinned_base(tmp_path: Path) -> No
     checkout = _git("-C", work, "checkout", "--detach", PINNED_BASE_COMMIT)
     assert checkout.returncode == 0, checkout.stderr
 
-    # nowarn: two files the patch adds end with a blank line.
-    for args in (("--whitespace=nowarn", "--check"), ("--whitespace=nowarn",)):
+    # error: the patch must stay free of whitespace errors.
+    for args in (("--whitespace=error", "--check"), ("--whitespace=error",)):
         applied = _git("-C", work, "apply", *args, PATCH)
         assert applied.returncode == 0, f"git apply {args} failed: {applied.stderr}"
     assert _git("-C", work, "diff", "HEAD").stdout, "The patch changed nothing"
@@ -316,7 +317,7 @@ def test_patch_applies_and_reverses_cleanly_on_pinned_base(tmp_path: Path) -> No
         ),
     )
 
-    reversed_ = _git("-C", work, "apply", "--reverse", "--whitespace=nowarn", PATCH)
+    reversed_ = _git("-C", work, "apply", "--reverse", "--whitespace=error", PATCH)
     assert reversed_.returncode == 0, f"reverse failed: {reversed_.stderr}"
     status = _git("-C", work, "status", "--porcelain")
     assert status.returncode == 0 and status.stdout == "", f"Dirty tree after reverse: {status.stdout}"

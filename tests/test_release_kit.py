@@ -115,7 +115,7 @@ def test_release_workflow_yaml_and_schema() -> None:
     step_uses = [s.get("uses", "") for s in build_steps]
 
     assert "git -C llama_src rev-parse HEAD" in step_runs
-    assert "git -C llama_src apply --whitespace=nowarn --check" in step_runs
+    assert "git -C llama_src apply --whitespace=error --check" in step_runs
     assert set(re.findall(r"[\w./-]+\.patch\b", raw)) == {"patches/chonk-v2.1.patch", "/patches/chonk-v2.1.patch"}
     cache_keys = [s["with"]["key"] for s in build_steps if s.get("uses", "").startswith("actions/cache@")]
     assert any("hashFiles('patches/chonk-v2.1.patch')" in key for key in cache_keys)
@@ -426,7 +426,7 @@ def test_release_workflow_engine_p0_p1_gates() -> None:
 
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
-    assert data["env"]["CHONK_ENGINE_COMMIT"] == "364cd0dc9b9a047ce090eb26b98297d3c966882d"
+    assert data["env"]["CHONK_ENGINE_COMMIT"] == "6ad92682ab9fe8837d9d14f87e28de585bf8d00d"
     for legacy in ("use_v2_0", "apply_v2", "v1.1"):
         assert legacy not in raw, f"Legacy build mode left in the release workflow: {legacy}"
 

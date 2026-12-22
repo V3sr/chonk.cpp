@@ -21,7 +21,7 @@ BUILD_LINUX_SH = ROOT / "scripts" / "build_linux_cuda.sh"
 PINNED_SHA = "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
 RELEASE_ARCHS = "75;80;86;89;120a-real"
 PATCH = ROOT / "patches" / "chonk-v2.1.patch"
-ENGINE_COMMIT = "364cd0dc9b9a047ce090eb26b98297d3c966882d"
+ENGINE_COMMIT = "6ad92682ab9fe8837d9d14f87e28de585bf8d00d"
 # Every version flag older commands may use. All of them build the one engine patch.
 VERSION_FLAGS = ("--v1.2", "--v2", "--v2.0", "--v2.1", "--low-ram")
 
@@ -115,7 +115,7 @@ def test_every_build_applies_the_single_patch(tmp_path: Path) -> None:
     applies = [line for line in _cmd_lines(_ok(plain)) if " apply " in line]
     assert len(applies) == 1
     assert applies[0].endswith("patches/chonk-v2.1.patch")
-    assert "--whitespace=nowarn" in applies[0]
+    assert "--whitespace=error" in applies[0]
     assert "deprecated" not in plain.stderr
 
     # The version flags print the same steps. Only the v1.x names warn.
@@ -458,7 +458,7 @@ def test_patch_rerun_guard_and_corruption_checks(tmp_path: Path) -> None:
     assert lost_tracked.returncode != 0
     assert "partially patched" in lost_tracked.stderr
 
-    subprocess.run(["git", "-C", str(src), "apply", "--whitespace=nowarn", f"--include={tracked}", str(PATCH)], check=True)
+    subprocess.run(["git", "-C", str(src), "apply", "--whitespace=error", f"--include={tracked}", str(PATCH)], check=True)
     assert _run_prepare(tmp_path, src).returncode == 0
     (src / new).unlink()
     lost_new = _run_prepare(tmp_path, src)
