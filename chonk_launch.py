@@ -837,7 +837,6 @@ def _nemochonk_prefill_env(*, blackwell: bool, disk_stream: bool) -> dict[str, s
             "CHONK_PREFILL_Q8_MXFP8_TC": "0",
             "CHONK_GDP3_MMA_MODE": "exact",
         }
-    tensor_cores = "1" if blackwell else "0"
     return {
         "CHONK_PP_SINGLE_SWEEP": "1",
         "CHONK_PP_SINGLE_SWEEP_GROUPED": "1",
@@ -854,8 +853,10 @@ def _nemochonk_prefill_env(*, blackwell: bool, disk_stream: bool) -> dict[str, s
         "CHONK_PP_SPARSE_FA_GQA16": "1",
         "CHONK_PP_DIRECT_TOPK_FA": "1",
         "CHONK_DSA_RADIX_TOPK_2PASS": "1",
-        "CHONK_SM120A_MXFP4_TC": tensor_cores,
-        "CHONK_PREFILL_Q8_MXFP8_TC": tensor_cores,
+        # Keep CHONK_SM120A_MXFP4_TC=0 even on Blackwell: 5090 rc3/rc4 receipts
+        # measured faster PP32K (12,809 tok/s) with MXFP8 + BF16 GDP and TC=0.
+        "CHONK_SM120A_MXFP4_TC": "0",
+        "CHONK_PREFILL_Q8_MXFP8_TC": "1" if blackwell else "0",
         "CHONK_GDP3_MMA_MODE": "bf16" if blackwell else "exact",
     }
 
