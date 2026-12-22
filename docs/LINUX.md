@@ -21,8 +21,8 @@ Options:
 | `--cuda-archs all` | Build the release arch set `75;80;86;89;120a-real` |
 | `--cuda-archs "86;89"` | Build an explicit CMake arch list |
 | `--v1.2`, `--v2` | Also apply `patches/chonk-v2-broadening.patch` and `patches/chonk-v2-sniper-strikes.patch` |
-| `--v2.0` | Apply `patches/chonk-v2.0.patch`, `patches/chonk-v2.0.1-fixes.patch`, `patches/nemochonk-sparse-fattn.patch` (backport of `ggml-org/llama.cpp#35176`), `patches/chonk-v2.0-mmproj-on-demand.patch`, and `patches/chonk-v2.0.2-fixes.patch` |
-| `--low-ram` | Compatibility alias for `--v2.0`. There is no separate low-RAM patch |
+| `--v2.0`, `--v2.1` | Apply `patches/chonk-v2.0.patch`, `patches/chonk-v2.0.1-fixes.patch`, `patches/nemochonk-sparse-fattn.patch` (backport of `ggml-org/llama.cpp#35176`), `patches/chonk-v2.0-mmproj-on-demand.patch`, `patches/chonk-v2.0.2-fixes.patch`, and `patches/chonk-v2.1.patch` |
+| `--low-ram` | Compatibility alias for `--v2.1` (low-RAM engine support is built into `patches/chonk-v2.1.patch`) |
 | `--no-fetch` | Build an existing `--src` tree as-is |
 | `--vulkan` | Build the Vulkan backend instead of CUDA |
 | `--bundle-cuda-libs` | Copy cudart, cuBLAS and NCCL next to the binaries, for hosts with only the driver |

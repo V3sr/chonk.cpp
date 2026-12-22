@@ -239,3 +239,24 @@ def test_moe_trace_sim_reports_tier_hits(tmp_path):
     assert out[0] == "3 lookups, 1.00 MiB per expert, 4 experts per layer"
     # 6 selections, 3 distinct experts: half hit VRAM and each of the 3 tokens reads 1 MiB.
     assert out[2].split() == ["1.0", "0.0", "50.0%", "0.0%", "50.0%", "1.0", "1.0", "830.0"]
+
+
+def test_vram_override_warns_about_blackwell_detection():
+    p = plan(vram_tier="32GB")
+    warns = cl.collect_launch_warnings(p, model=NEMO)
+    assert any("compute-capability detection" in w for w in warns)
+
+
+def test_child_env_strips_leaked_v21_prefill_vars(monkeypatch):
+    monkeypatch.setenv("CHONK_GDP3_V2", "1")
+    monkeypatch.setenv("CHONK_INDEXER_TC", "1")
+    monkeypatch.setenv("CHONK_PREFILL_Q8_MXFP8_TC", "1")
+    monkeypatch.setenv("CHONK_SM120A_MXFP4_TC", "1")
+    env_disk = cl._child_env(plan(disk_stream=True))
+    assert "CHONK_GDP3_V2" not in env_disk
+    assert "CHONK_INDEXER_TC" not in env_disk
+    assert env_disk["CHONK_PREFILL_Q8_MXFP8_TC"] == "0"
+    assert env_disk["CHONK_SM120A_MXFP4_TC"] == "0"
+    env_qwen = cl._child_env(plan(model=Path("Qwen4-35B-A3B.gguf")))
+    assert "CHONK_PREFILL_Q8_MXFP8_TC" not in env_qwen
+    assert "CHONK_SM120A_MXFP4_TC" not in env_qwen

@@ -79,6 +79,31 @@ PERF_ENV_VARS = (
     # Owned by --disk-stream / --pin-experts. A stale value would undo the mode the user picked.
     "LLAMA_MOE_CACHE_WILLNEED",
     "LLAMA_MOE_PIN_EXPERTS",
+    # Owned by the v2.1 NemoChonk prefill selector so inherited shell values never leak into
+    # --disk-stream, Vulkan, or non-NemoChonk launches.
+    "CHONK_MULTI_SHAPE_GF_CACHE",
+    "CHONK_PP_SINGLE_SWEEP",
+    "CHONK_PP_SINGLE_SWEEP_GROUPED",
+    "LLAMA_CHONK_BATCHED_PREFILL",
+    "CHONK_GDP3_MMA",
+    "CHONK_GDP3_V2",
+    "CHONK_GDP3_FUSE_CONV_COPY",
+    "CHONK_GDP3_FUSE_NORM",
+    "CHONK_SWEEP_FUSE_HC",
+    "CHONK_GDP3_STREAM_OVERLAP",
+    "CHONK_INDEXER_TC",
+    "CHONK_PP_SPARSE_FA_ALL_TILES",
+    "CHONK_PP_SPARSE_FA_NCOLS1",
+    "CHONK_PP_SPARSE_FA_GQA16",
+    "CHONK_PP_DIRECT_TOPK_FA",
+    "CHONK_DSA_RADIX_TOPK_2PASS",
+    "CHONK_SM120A_MXFP4_TC",
+    "CHONK_PREFILL_Q8_MXFP8_TC",
+    "CHONK_GDP3_MMA_MODE",
+    "CHONK_SM120_MXFP4_W4A4",
+    "CHONK_PP_LAYER_MAJOR",
+    "CHONK_PREFILL_Q8_INT8_TC",
+    "CHONK_MMQ_Q8_0_FAST_PREFILL",
 )
 
 REJECTED_CLI_FLAGS: tuple[str, ...] = (
@@ -1521,6 +1546,13 @@ def collect_launch_warnings(
                 "PrefetchVirtualMemory and bulk reads use unbuffered I/O, so speed can differ. "
                 "Use --pin-experts when the experts fit in RAM."
             )
+
+    if plan.backend == "cuda" and plan.model_family == "nemochonk" and plan.gpu.compute_cap == "override":
+        warnings.append(
+            "warning: --vram-tier/--vram-gib skips GPU compute-capability detection, so Blackwell "
+            "MXFP8/BF16 prefill defaults stay off (exact Q8_0 path used instead). Omit the VRAM override "
+            "on RTX 50-series GPUs to auto-enable Blackwell prefill acceleration."
+        )
 
     if mmproj is not None and not no_mmproj_offload and plan.profile.tier in ("12GB", "16GB", "24GB", "32GB", "48GB"):
         warnings.append(
