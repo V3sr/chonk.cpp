@@ -118,11 +118,11 @@ Each script accepts `--mock-server` for a CPU dry run. Run generated code in a d
 | Dimension | Strata v0.2.36 (Ultra 47.2 GiB) | chonk.cpp v2.1 (Q8_0 49.7 GiB) |
 | - | - | - |
 | Format | NemoChonk `.strata` pack | Q8_0-MXFP4 GGUF |
-| Concurrent slots | NemoChonk controller, `1` slot (`PARALLEL_MAX = 1`) | **`32` slots** (`812.0` / `443.8` / `431.8` tok/s) |
+| Concurrent slots | NemoChonk controller, `1` slot (`PARALLEL_MAX = 1`) | **`32` slots** (`812.0` v2.1 5090; `443.8` / `431.8` v2.0 4090 / 3090 tok/s) |
 | Single-user decode (5090 / 4090 / 3090) | `326.5` / `139.5` / `119.7` *(published DMTP-5)* | **`218.5-623.4`** / **`112.9-236.9`** / **`102.6-216.7`** *(v2.0 5-GPU Cold-Warm; v2.1 5090 code edit `764.6`, Diverse 4K `563.4`)* |
-| Long prefill PP32K (5090) | `10,116` *(published)* | **`12,809`** *(Blackwell MXFP8 + overlap, `0.000001` WT2 KLD; `10,644` pure exact `Q8_0`)* |
+| Long prefill PP32K (5090 / 3090) | `10,116` / `3,178` *(published)* | **`12,809`** / **`3,912`** *(5090 MXFP8 + overlap, `0.000001` WT2 KLD; `10,644` pure exact `Q8_0`)* |
 
-*chonk.cpp v2.1 leads on both PP32K (+26.6% vs Strata's published 10,116 tok/s) and concurrent serving. Strata's published results use different hosts, packs and prompts. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for v2.1 5090 and 3090 prefill tables.*
+*chonk.cpp v2.1 leads on PP32K on both tested GPUs (+26.6% on 5090, +23.1% on 3090; v2.1 has no 4090 run) and concurrent serving. Strata's published results use different hosts, packs and prompts. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for v2.1 5090 and 3090 prefill tables.*
 
 ## Quality & Fidelity
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts_v2/card3_quality_and_vram_envelope_dark.png"><img src="docs/charts_v2/card3_quality_and_vram_envelope_light.png" width="1200" alt="Drop-in llama.cpp accuracy, kernel parity and hosted GGUF scores"></picture>

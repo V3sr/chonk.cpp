@@ -531,6 +531,11 @@ _GGUF_ARCH_TO_FAMILY: dict[str, str] = {
     "deepseek41": "deepseek-moe",
     "mistral3": "mixtral",
     "mistral-large4": "mixtral",
+    "nemotron_h": "generic",
+    "nemotron-h": "generic",
+    "nemotron_h_moe": "generic",
+    "openai-moe": "generic",
+    "glm5-next": "generic",
 }
 
 
@@ -672,7 +677,7 @@ def detect_model_family(model_path: str | Path, override: str = "auto") -> str:
     # 2. Match explicit family tokens against the normalized basename ONLY
     #    (never match parent directories like /opt/chonk.cpp/Qwen4-35B.gguf).
     basename = PurePosixPath(str(model_path).replace("\\", "/")).name.lower()
-    if any(tok in basename for tok in ("qwen4", "qwen3.5", "qwen3_5", "qwen3-next", "qwen3next", "qwen3moe", "qwen3-moe", "qwen2moe")):
+    if any(tok in basename for tok in ("qwen4", "qwen3.5", "qwen3_5", "ornith", "qwen3-next", "qwen3next", "qwen3moe", "qwen3-moe", "qwen2moe")):
         return "qwen4-moe"
     if any(tok in basename for tok in ("deepseek", "dsv2", "dsv3", "dsv4")):
         return "deepseek-moe"

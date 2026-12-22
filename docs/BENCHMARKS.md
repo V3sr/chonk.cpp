@@ -13,7 +13,7 @@ v2.1 adds the layer-major grouped single-sweep prefill executor, 2nd-stream ping
 | v2.1 Blackwell MXFP8 + exact `gdp3_v2` | 9,861.92 | **12,466.67** | 2,628.5 | **0.000000** (max 1e-6) | 16/16 |
 | v2.1 Blackwell MXFP8 + BF16 `gdp3_v2` | **11,287.92** | **12,809.03** | **2,558.2** | **0.000001** (max 2e-6) | 16/16 |
 
-*Host-variance note: within-box gain on this RTX 5090 host is +33.7% (9,582 to 12,809 tok/s, peak VRAM 20,226 MiB). On the same host with `--moe-cache-fit -fitt 2560` (20,209.6 MiB cache), single-user decode reached **764.57 tok/s** on Code Edit 2 (512/512 SHA exact), **575.97 tok/s** on Repeated 4K, and **563.38 tok/s** on Diverse 4K; multi-user serving reached **417.53 tok/s** (`-np 8`), **657.61 tok/s** (`-np 16`), and **812.01 tok/s** (`-np 32`, 22,552 MiB VRAM).*
+*Host-variance note: within-box gain on this RTX 5090 host is +33.7% (9,582 to 12,809 tok/s, peak VRAM 20,226 MiB). On the same host with `--moe-cache-fit -fitt 2560` (20,209.6 MiB cache), single-user decode reached **764.57 tok/s** on Code Edit 2 (512/512 SHA exact; 2/5 overall across the 5-prompt parity set, with Code Edit 1 & 2 exact and Cold, Warm, and Novel Rust diverging), **575.97 tok/s** on Repeated 4K, and **563.38 tok/s** on Diverse 4K; multi-user serving reached **417.53 tok/s** (`-np 8`), **657.61 tok/s** (`-np 16`), and **812.01 tok/s** (`-np 32`, 22,552 MiB VRAM).*
 
 ### RTX 3090 24 GB (Windows 11, PCIe 4.0 x16, Ryzen 9 9950X3D2, 64 GB RAM)
 
@@ -21,7 +21,7 @@ v2.1 adds the layer-major grouped single-sweep prefill executor, 2nd-stream ping
 | - | - | - | - | - | - |
 | `rc3` exact oracle (control) | 3,236.17 | 10,125.6 | 17,900 | oracle | oracle |
 | v2.1 exact `Q8_0` (`exact` `gdp3_v2`) | **3,697.47** | 8,862.3 | 18,129 | **0.000000** (max 1e-6) | 16/16 |
-| v2.1 `bf16` `gdp3_v2` | **3,912.38** | 8,374.4 | 18,129 | **0.000000** (max 1e-6) | 16/16 |
+| v2.1 `bf16` `gdp3_v2` | **3,912.38** | ~8,375.5 | 18,129 | **0.000000** (max 1e-6) | 16/16 |
 
 *With the full v2.1 combined launcher defaults enabled on RTX 3090 (`--moe-cache-fit -fitt 3776`), single-user decode matched **5/5 bit-exact greedy SHAs** (Code Edit 2: 214.28 tok/s, Warm: 95.08 tok/s) and bit-exact sampled SHAs (`temp=0.6, top_k=40`, 184.83 tok/s) with 0 errors.*
 
@@ -246,17 +246,18 @@ Contributed Linux `sm_89` measurements by `carteakey` on a personal desktop: NVI
 
 ### What Strata measured
 
-**Strata leads on PP32K across all three GPUs.** On the 5090, Ultra reported 10,116.3 prompt tok/s and we measured 3,852.05. The teams used different prompts and packs on different hosts.
+Against chonk.cpp v2.0, Strata led on PP32K on all three GPUs. On the 5090, Ultra reported 10,116.3 prompt tok/s and v2.0 measured 3,852.05. v2.1 measured 12,809.03 on the 5090 and 3,912.38 on the 3090; v2.1 has no 4090 run. The teams used different prompts and packs on different hosts.
 
 | Engine | Workload | RTX 5090 | RTX 4090 | RTX 3090 |
 | - | - | - | - | - |
-| chonk.cpp | Cold | 218.5 | 112.9 | 102.6 |
-| chonk.cpp | Diverse 4K | 501.3 | 184.4 | 172.6 |
-| chonk.cpp | Code Edit 1 | 380.7 | 142.2 | 127.7 |
-| chonk.cpp | Code Edit 2 | 734.7 | 249.8 | 239.2 |
-| chonk.cpp | Warm | 623.4 | 236.9 | 216.7 |
-| chonk.cpp | Concurrent C32 (aggregate) | 733.5 | 443.8 | 431.8 |
-| chonk.cpp | PP32K | 3,852 | 2,565 | 2,081 |
+| chonk.cpp v2.0 | Cold | 218.5 | 112.9 | 102.6 |
+| chonk.cpp v2.0 | Diverse 4K | 501.3 | 184.4 | 172.6 |
+| chonk.cpp v2.0 | Code Edit 1 | 380.7 | 142.2 | 127.7 |
+| chonk.cpp v2.0 | Code Edit 2 | 734.7 | 249.8 | 239.2 |
+| chonk.cpp v2.0 | Warm | 623.4 | 236.9 | 216.7 |
+| chonk.cpp v2.0 | Concurrent C32 (aggregate) | 733.5 | 443.8 | 431.8 |
+| chonk.cpp v2.0 | PP32K | 3,852 | 2,565 | 2,081 |
+| chonk.cpp v2.1 | PP32K | **12,809** | n/a | **3,912** |
 | Strata | Ultra DMTP-5 | 326.5 | 139.5 | 119.7 |
 | Strata | Compact DMTP-5 | 367.8 | 210.3 | 146.6 |
 | Strata | Controller limit (requests) | 1 | 1 | 1 |
@@ -270,10 +271,10 @@ Strata Compact measured 0.0669 mean KL against BF16 in [0.2.35](https://github.c
 
 ### Windows checks and credits
 
-We tested both fixes on a Windows RTX 3090 at `2f2ac13`.
+We tested the #8 fix and tried to reproduce #9 on a Windows RTX 3090 at `2f2ac13`.
 
 - #8. `/tokenize` returned HTTP 200 for three 100,000-character inputs and one 98,000-character input.
-- #9. With `-c 256000` allocated, a 43-token prompt generated 1,024 tokens at 80.93 tok/s with zero logged errors. Most of the context stayed empty.
+- #9. With `-c 256000` allocated, a 43-token prompt generated 1,024 tokens at 80.93 tok/s with zero logged errors. Most of the context stayed empty. This does not cover the long-session failure, so #9 stays open.
 
 chonk.cpp builds on [llama.cpp](https://github.com/ggml-org/llama.cpp) by the ggml authors (MIT). Thanks to [lesterppo for the CPU portability warning in #11](https://github.com/V3sr/chonk.cpp/pull/11) and SampleGHUsername for [#8](https://github.com/V3sr/chonk.cpp/issues/8) and [#9](https://github.com/V3sr/chonk.cpp/issues/9).
 
