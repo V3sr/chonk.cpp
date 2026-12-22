@@ -18,6 +18,7 @@ V2_0_1_FIXES_PATCH = ROOT / "patches" / "chonk-v2.0.1-fixes.patch"
 SPARSE_PATCH = ROOT / "patches" / "nemochonk-sparse-fattn.patch"
 MMPROJ_PATCH = ROOT / "patches" / "chonk-v2.0-mmproj-on-demand.patch"
 V2_0_2_FIXES_PATCH = ROOT / "patches" / "chonk-v2.0.2-fixes.patch"
+V2_1_PATCH = ROOT / "patches" / "chonk-v2.1.patch"
 
 SPARSE_PATCH_SHA256 = "3f0ad35bb9148786c13787897559a0ffa96b9cd20de8777c6e2b6277cc573fe0"
 
@@ -42,7 +43,7 @@ def _find_pinned_llama_repo() -> Path | None:
     return None
 
 
-@pytest.mark.parametrize("patch_path", [V2_0_1_FIXES_PATCH, SPARSE_PATCH, MMPROJ_PATCH, V2_0_2_FIXES_PATCH])
+@pytest.mark.parametrize("patch_path", [V2_0_1_FIXES_PATCH, SPARSE_PATCH, MMPROJ_PATCH, V2_0_2_FIXES_PATCH, V2_1_PATCH])
 def test_v201_followup_patches_lf_and_no_trailing_whitespace(patch_path: Path) -> None:
     raw = patch_path.read_bytes()
     assert raw, f"Empty patch: {patch_path}"
@@ -90,6 +91,15 @@ def test_v201_fixes_and_mmproj_patch_expected_guards() -> None:
     assert "GGML_CUDA_DISABLE_GRAPHS" in fixes_202
     assert "chonk_multiuser_rs_draft_cap" in fixes_202
 
+    v21 = V2_1_PATCH.read_text(encoding="utf-8")
+    assert "CHONK_INDEXER_TC" in v21
+    assert "CHONK_GDP3_STREAM_OVERLAP" in v21
+    assert "CHONK_PREFILL_Q8_MXFP8_TC" in v21
+    assert "LLAMA_MOE_PIN_EXPERTS" in v21
+    assert "LLAMA_MOE_CACHE_WILLNEED" in v21
+    assert "GGML_CUDA_GRAPH_VERIFY" in v21
+    assert "common_fit_target" in v21
+
 
 def test_v201_full_4patch_stack_applies_and_reverses_cleanly(tmp_path: Path) -> None:
     repo = _find_pinned_llama_repo()
@@ -118,6 +128,7 @@ def test_v201_full_4patch_stack_applies_and_reverses_cleanly(tmp_path: Path) -> 
         (SPARSE_PATCH, "error"),
         (MMPROJ_PATCH, "error"),
         (V2_0_2_FIXES_PATCH, "error"),
+        (V2_1_PATCH, "error"),
     ]
     for patch, ws in stack:
         check = subprocess.run(

@@ -175,7 +175,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ needs.resolve-config.outputs.use_v2_0 }}-${{ needs.resolve-config.outputs.apply_v2 }}-${{ hashFiles('patches/chonk-v2.0.patch', 'patches/chonk-v2.0.1-fixes.patch', 'patches/nemochonk-sparse-fattn.patch', 'patches/chonk-v2.0-mmproj-on-demand.patch', 'patches/chonk-v2.0.2-fixes.patch', 'release_bundle/chonk-v1.1.patch', 'patches/chonk-v2-broadening.patch', 'patches/chonk-v2-sniper-strikes.patch') }}
+          key: ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ needs.resolve-config.outputs.use_v2_0 }}-${{ needs.resolve-config.outputs.apply_v2 }}-${{ hashFiles('patches/chonk-v2.0.patch', 'patches/chonk-v2.0.1-fixes.patch', 'patches/nemochonk-sparse-fattn.patch', 'patches/chonk-v2.0-mmproj-on-demand.patch', 'patches/chonk-v2.0.2-fixes.patch', 'patches/chonk-v2.1.patch', 'release_bundle/chonk-v1.1.patch', 'patches/chonk-v2-broadening.patch', 'patches/chonk-v2-sniper-strikes.patch') }}
           restore-keys: |
             ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-
 
@@ -327,6 +327,9 @@ jobs:
             echo "Checking patches/chonk-v2.0.2-fixes.patch..."
             git -C llama_src apply --whitespace=error --check "${GITHUB_WORKSPACE}/patches/chonk-v2.0.2-fixes.patch"
             git -C llama_src apply --whitespace=error "${GITHUB_WORKSPACE}/patches/chonk-v2.0.2-fixes.patch"
+            echo "Checking patches/chonk-v2.1.patch..."
+            git -C llama_src apply --whitespace=error --check "${GITHUB_WORKSPACE}/patches/chonk-v2.1.patch"
+            git -C llama_src apply --whitespace=error "${GITHUB_WORKSPACE}/patches/chonk-v2.1.patch"
           else
             echo "Checking release_bundle/chonk-v1.1.patch..."
             git -C llama_src apply --whitespace=nowarn --check "${GITHUB_WORKSPACE}/release_bundle/chonk-v1.1.patch"
@@ -506,6 +509,7 @@ jobs:
           apply_nemochonk_sparse_fattn=${{ needs.resolve-config.outputs.use_v2_0 }}
           apply_mmproj_on_demand=${{ needs.resolve-config.outputs.use_v2_0 }}
           apply_v2_0_2_fixes=${{ needs.resolve-config.outputs.use_v2_0 }}
+          apply_v2_1=${{ needs.resolve-config.outputs.use_v2_0 }}
           apply_v2_broadening=${{ needs.resolve-config.outputs.apply_v2 }}
           apply_v2_sniper=${{ needs.resolve-config.outputs.apply_v2 }}
           cuda_archs=${CUDA_ARCHS}
@@ -515,10 +519,12 @@ jobs:
             SPARSE_SHA256="$(sha256sum patches/nemochonk-sparse-fattn.patch | awk '{print $1}')"
             MMPROJ_SHA256="$(sha256sum patches/chonk-v2.0-mmproj-on-demand.patch | awk '{print $1}')"
             FIXES_202_SHA256="$(sha256sum patches/chonk-v2.0.2-fixes.patch | awk '{print $1}')"
+            V21_SHA256="$(sha256sum patches/chonk-v2.1.patch | awk '{print $1}')"
             echo "chonk_v2_0_1_fixes_sha256=${FIXES_SHA256}" >> "${STAGE}/BUNDLE_INFO.txt"
             echo "nemochonk_sparse_fattn_sha256=${SPARSE_SHA256}" >> "${STAGE}/BUNDLE_INFO.txt"
             echo "chonk_v2_0_mmproj_on_demand_sha256=${MMPROJ_SHA256}" >> "${STAGE}/BUNDLE_INFO.txt"
             echo "chonk_v2_0_2_fixes_sha256=${FIXES_202_SHA256}" >> "${STAGE}/BUNDLE_INFO.txt"
+            echo "chonk_v2_1_sha256=${V21_SHA256}" >> "${STAGE}/BUNDLE_INFO.txt"
           fi
 
           tar --sort=name --owner=0 --group=0 --numeric-owner -C dist -czf "dist/${BUNDLE_NAME}.tar.gz" "${BUNDLE_NAME}"
@@ -596,6 +602,7 @@ jobs:
           apply_nemochonk_sparse_fattn=${{ needs.resolve-config.outputs.use_v2_0 }}
           apply_mmproj_on_demand=${{ needs.resolve-config.outputs.use_v2_0 }}
           apply_v2_0_2_fixes=${{ needs.resolve-config.outputs.use_v2_0 }}
+          apply_v2_1=${{ needs.resolve-config.outputs.use_v2_0 }}
           apply_v2_broadening=${{ needs.resolve-config.outputs.apply_v2 }}
           apply_v2_sniper=${{ needs.resolve-config.outputs.apply_v2 }}
           cuda_archs=$env:CUDA_ARCHS
@@ -605,10 +612,12 @@ jobs:
             $sparseSha256 = (Get-FileHash -Algorithm SHA256 "patches/nemochonk-sparse-fattn.patch").Hash.ToLowerInvariant()
             $mmprojSha256 = (Get-FileHash -Algorithm SHA256 "patches/chonk-v2.0-mmproj-on-demand.patch").Hash.ToLowerInvariant()
             $fixes202Sha256 = (Get-FileHash -Algorithm SHA256 "patches/chonk-v2.0.2-fixes.patch").Hash.ToLowerInvariant()
+            $v21Sha256 = (Get-FileHash -Algorithm SHA256 "patches/chonk-v2.1.patch").Hash.ToLowerInvariant()
             Add-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Value "chonk_v2_0_1_fixes_sha256=$fixesSha256" -Encoding UTF8
             Add-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Value "nemochonk_sparse_fattn_sha256=$sparseSha256" -Encoding UTF8
             Add-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Value "chonk_v2_0_mmproj_on_demand_sha256=$mmprojSha256" -Encoding UTF8
             Add-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Value "chonk_v2_0_2_fixes_sha256=$fixes202Sha256" -Encoding UTF8
+            Add-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Value "chonk_v2_1_sha256=$v21Sha256" -Encoding UTF8
           }
 
           $zipPath = Join-Path "dist" "$bundleName.zip"

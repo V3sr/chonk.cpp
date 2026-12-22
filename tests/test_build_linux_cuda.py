@@ -333,6 +333,7 @@ def test_v2_0_flag_applies_v2_0_1_stack_and_enables_cuda_v2_flags(tmp_path: Path
         "patches/nemochonk-sparse-fattn.patch",
         "patches/chonk-v2.0-mmproj-on-demand.patch",
         "patches/chonk-v2.0.2-fixes.patch",
+        "patches/chonk-v2.1.patch",
     ]
     assert len(applies) == len(expected_patches)
     for idx, suffix in enumerate(expected_patches):
@@ -435,6 +436,7 @@ def test_v2_0_stack_rerun_guard_incremental_and_corruption_checks(tmp_path: Path
         "nemochonk-sparse-fattn.patch",
         "chonk-v2.0-mmproj-on-demand.patch",
         "chonk-v2.0.2-fixes.patch",
+        "chonk-v2.1.patch",
     ):
         assert f"Applied: {name}" in first.stdout
 
@@ -443,10 +445,10 @@ def test_v2_0_stack_rerun_guard_incremental_and_corruption_checks(tmp_path: Path
     assert (
         "Already applied: chonk-v2.0.patch + chonk-v2.0.1-fixes.patch + "
         "nemochonk-sparse-fattn.patch + chonk-v2.0-mmproj-on-demand.patch + "
-        "chonk-v2.0.2-fixes.patch"
+        "chonk-v2.0.2-fixes.patch + chonk-v2.1.patch"
     ) in second.stdout
 
-    # 2. Tree at depth 4 (missing v2.0.2 fixes) must NOT silently skip patch 5!
+    # 2. Tree at depth 5 (missing v2.1) must NOT silently skip patch 6!
     depth3 = tmp_path / "llama_depth3"
     _clone_pinned_worktree(repo, depth3)
     for rel, ws in (
@@ -454,6 +456,7 @@ def test_v2_0_stack_rerun_guard_incremental_and_corruption_checks(tmp_path: Path
         ("patches/chonk-v2.0.1-fixes.patch", "error"),
         ("patches/nemochonk-sparse-fattn.patch", "error"),
         ("patches/chonk-v2.0-mmproj-on-demand.patch", "error"),
+        ("patches/chonk-v2.0.2-fixes.patch", "error"),
     ):
         subprocess.run(
             ["git", "-C", str(depth3), "apply", f"--whitespace={ws}", str(ROOT / rel)],
@@ -464,9 +467,10 @@ def test_v2_0_stack_rerun_guard_incremental_and_corruption_checks(tmp_path: Path
     assert upgrade.returncode == 0, upgrade.stderr
     assert (
         "Already applied: chonk-v2.0.patch + chonk-v2.0.1-fixes.patch + "
-        "nemochonk-sparse-fattn.patch + chonk-v2.0-mmproj-on-demand.patch"
+        "nemochonk-sparse-fattn.patch + chonk-v2.0-mmproj-on-demand.patch + "
+        "chonk-v2.0.2-fixes.patch"
     ) in upgrade.stdout
-    assert "Applied: chonk-v2.0.2-fixes.patch" in upgrade.stdout
+    assert "Applied: chonk-v2.1.patch" in upgrade.stdout
 
     # 3. Corrupted tree (only the 3 sparse-patched files without base v2.0) must be rejected.
     sparse_only = tmp_path / "llama_sparse_only"
@@ -482,36 +486,16 @@ def test_v2_0_stack_rerun_guard_incremental_and_corruption_checks(tmp_path: Path
     _clone_pinned_worktree(repo, missing_one)
     assert _run_prepare_v2_0(tmp_path, missing_one).returncode == 0
     v2_0_patch_text = (ROOT / "patches" / "chonk-v2.0.patch").read_text(encoding="utf-8")
-    excluded = {
-        "common/arg.cpp",
-        "common/common.h",
-        "common/speculative.cpp",
-        "common/speculative.h",
-        "ggml/include/ggml-cuda.h",
-        "ggml/src/chonk-env.h",
-        "ggml/src/ggml-cuda/fattn.cu",
-        "ggml/src/ggml-cuda/ggml-cuda.cu",
-        "ggml/src/ggml-cuda/graph.cuh",
-        "ggml/src/ggml-cuda/internal-ops.cu",
-        "ggml/src/ggml-cuda/internal-ops.cuh",
-        "src/chonk-multiuser.h",
-        "src/llama-context.cpp",
-        "src/llama-context.h",
-        "src/llama-ext.h",
-        "src/llama-model.cpp",
-        "src/llama-moe-cache.cpp",
-        "src/llama-moe-cache.h",
-        "src/llama-graph.cpp",
-        "src/llama-graph.h",
-        "src/models/nemochonk.cpp",
-        "tests/test-arg-parser.cpp",
-        "tests/test-chonk-multiuser.cpp",
-        "tools/mtmd/mtmd.cpp",
-        "tools/mtmd/mtmd.h",
-        "tools/mtmd/mtmd-subcontext.cpp",
-        "tools/mtmd/mtmd-subcontext.h",
-        "tools/server/server-context.cpp",
-    }
+    excluded: set[str] = set()
+    for rel in (
+        "patches/chonk-v2.0.1-fixes.patch",
+        "patches/nemochonk-sparse-fattn.patch",
+        "patches/chonk-v2.0-mmproj-on-demand.patch",
+        "patches/chonk-v2.0.2-fixes.patch",
+        "patches/chonk-v2.1.patch",
+    ):
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        excluded.update(re.findall(r"^diff --git a/(.+?) b/\1$", txt, flags=re.MULTILINE))
     non_overlap = None
     for m in re.finditer(r"^diff --git a/(.+?) b/\1$", v2_0_patch_text, flags=re.MULTILINE):
         if m.group(1) not in excluded:

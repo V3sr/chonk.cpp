@@ -30,12 +30,14 @@ V2_0_FIXES_PATCH="${ROOT_DIR}/patches/chonk-v2.0.1-fixes.patch"
 NEMOCHONK_SPARSE_PATCH="${ROOT_DIR}/patches/nemochonk-sparse-fattn.patch"
 V2_0_MMPROJ_PATCH="${ROOT_DIR}/patches/chonk-v2.0-mmproj-on-demand.patch"
 V2_0_2_FIXES_PATCH="${ROOT_DIR}/patches/chonk-v2.0.2-fixes.patch"
+V2_1_PATCH="${ROOT_DIR}/patches/chonk-v2.1.patch"
 V2_0_STACK=(
   "${V2_0_PATCH}"
   "${V2_0_FIXES_PATCH}"
   "${NEMOCHONK_SPARSE_PATCH}"
   "${V2_0_MMPROJ_PATCH}"
   "${V2_0_2_FIXES_PATCH}"
+  "${V2_1_PATCH}"
 )
 
 SRC_DIR="${ROOT_DIR}/llama_src"
@@ -63,10 +65,10 @@ Options:
   --cuda-archs ARCHS   auto (default, from nvidia-smi), all, native, or a CMake list like "86;89"
   --build-type TYPE    CMake build type (default: Release)
   --v1.2, --v2         Also apply patches/chonk-v2-broadening.patch and patches/chonk-v2-sniper-strikes.patch on top of v1.1
-  --v2.0               Apply consolidated patches/chonk-v2.0.patch (engine 2f2ac13) plus
-                       v2.0.1/v2.0.2 fixes, sparse attention (#35176), and --mmproj-on-demand
-  --low-ram            Compatibility alias for --v2.0. Launcher flags --pin-experts and
-                       --disk-stream need the v2.1 engine patch, not a separate low-RAM patch
+  --v2.0, --v2.1       Apply consolidated patches/chonk-v2.0.patch (engine 2f2ac13) plus
+                       v2.0.1/v2.0.2 fixes, sparse attention (#35176), --mmproj-on-demand,
+                       and patches/chonk-v2.1.patch
+  --low-ram            Compatibility alias for --v2.1 (low-RAM engine support is included)
   --no-fetch           Use --src as-is: no clone, no SHA check, no patching
   --vulkan             Build the Vulkan backend instead of CUDA
   --portable           Build a portable x86-64 AVX2/FMA CPU backend (-DGGML_NATIVE=OFF,
@@ -97,7 +99,7 @@ while [[ $# -gt 0 ]]; do
     --build-type) BUILD_TYPE="$2"; shift 2 ;;
     -j|--jobs) JOBS="$2"; shift 2 ;;
     --v1.2|--v2) APPLY_V2=1; shift ;;
-    --v2.0|--low-ram) APPLY_V2_0=1; shift ;;
+    --v2.0|--v2.1|--low-ram) APPLY_V2_0=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --vulkan) USE_VULKAN=1; shift ;;
     --portable) PORTABLE=1; shift ;;
