@@ -2961,7 +2961,7 @@ index 4346eae..4770305 100644
              ggml_cuda_op_gated_delta_product_fused_cache(*cuda_ctx, node, gdp_cache);
              ++cuda_ctx->megafuse.gdp_cpy_fused;
 diff --git a/ggml/src/ggml-cuda/gated-delta-net-mma.cu b/ggml/src/ggml-cuda/gated-delta-net-mma.cu
-index 3aa9374..bab27a2 100644
+index 3aa9374..0a69405 100644
 --- a/ggml/src/ggml-cuda/gated-delta-net-mma.cu
 +++ b/ggml/src/ggml-cuda/gated-delta-net-mma.cu
 @@ -4,10 +4,15 @@
@@ -3495,7 +3495,7 @@ index 3aa9374..bab27a2 100644
  enum class gdn_path {
      ar,
      slice32_one_block,
-@@ -530,3 +994,62 @@ template bool ggml_cuda_gdn_mma_supported<float>(int, const ggml_cuda_gdn_mma_ar
+@@ -530,3 +994,64 @@ template bool ggml_cuda_gdn_mma_supported<float>(int, const ggml_cuda_gdn_mma_ar
  template bool ggml_cuda_gdn_mma_supported<nv_bfloat16>(int, const ggml_cuda_gdn_mma_args<nv_bfloat16> &);
  template bool ggml_cuda_gdn_mma_launch<float>(int, const ggml_cuda_gdn_mma_args<float> &, cudaStream_t);
  template bool ggml_cuda_gdn_mma_launch<nv_bfloat16>(int, const ggml_cuda_gdn_mma_args<nv_bfloat16> &, cudaStream_t);
@@ -3512,7 +3512,9 @@ index 3aa9374..bab27a2 100644
 +        const char * env = std::getenv("CHONK_GDP3_MMA");
 +        return env && env[0] == '1' && env[1] == '\0';
 +    }();
-+    return (enabled || gdp_v2_enabled()) && dst->src[0]->ne[1] == 24 && dst->src[0]->ne[2] >= 16 && dst->src[2]->ne[0] == 64 &&
++    // Match select_gdn_mma_path (n_tokens >= 64) so 1..32 token speculative verify
++    // batches stay on the scalar compact kernel without C=48 chunk-padding overhead.
++    return (enabled || gdp_v2_enabled()) && dst->src[0]->ne[1] == 24 && dst->src[0]->ne[2] >= 64 && dst->src[2]->ne[0] == 64 &&
 +           dst->op_params[1] == 1 && !dst->src[6] && dst->type == GGML_TYPE_F32 &&
 +           ggml_cuda_gated_delta_product_supported(dst) && ampere_mma_available(ggml_cuda_info().devices[device].cc);
 +#else
@@ -9640,7 +9642,7 @@ index 0000000..c2ee19b
 +}
 diff --git a/tests/test-chonk-gdp3-v2.cpp b/tests/test-chonk-gdp3-v2.cpp
 new file mode 100644
-index 0000000..8bafbb5
+index 0000000..5e0bc11
 --- /dev/null
 +++ b/tests/test-chonk-gdp3-v2.cpp
 @@ -0,0 +1,242 @@
@@ -9879,7 +9881,7 @@ index 0000000..8bafbb5
 +    std::puts("CPU reference check only");
 +#endif
 +    if (!backend) { return 1; }
-+    bool ok = recurrence(backend, 31, limit) && recurrence(backend, 2048, limit);
++    bool ok = recurrence(backend, 79, limit) && recurrence(backend, 2048, limit);
 +#ifdef CHONK_TEST_CUDA
 +    if (!std::strcmp(mode, "exact")) { ok = fusions(backend) && ok; }
 +#endif
