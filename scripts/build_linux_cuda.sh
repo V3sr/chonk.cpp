@@ -3,14 +3,13 @@ set -euo pipefail
 
 # Build chonk.cpp on Linux from source.
 #
-# Fetches llama.cpp at the pinned base commit, applies the selected release patches
-# (v1.1, the optional v1.2 stack, or consolidated v2.0 + v2.0.1 fixes, sparse attention,
-# and --mmproj-on-demand), then builds llama-server, llama-cli and llama-perplexity
-# with CUDA (or Vulkan).
+# Fetches llama.cpp at the pinned base commit, applies patches/chonk-v2.1.patch (the
+# whole chonk engine in one patch), then builds llama-server, llama-cli and
+# llama-perplexity with CUDA (or Vulkan).
 #
 # Usage:
 #   ./scripts/build_linux_cuda.sh [--src DIR] [--build-dir DIR] [--cuda-archs ARCHS]
-#                                 [--v2] [--no-fetch] [--vulkan] [--portable]
+#                                 [--no-fetch] [--vulkan] [--portable]
 #                                 [--bundle-cuda-libs] [-j N] [--dry-run]
 #
 # --cuda-archs defaults to the compute capability reported by nvidia-smi (e.g. 86 on
@@ -21,24 +20,9 @@ ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 LLAMA_CPP_REPO="${LLAMA_CPP_REPO:-https://github.com/ggml-org/llama.cpp.git}"
 LLAMA_CPP_BASE_SHA="${LLAMA_CPP_BASE_SHA:-80ca635e13fe0baadbb82861e5937b0400ce7ba2}"
-CHONK_ENGINE_COMMIT="${CHONK_ENGINE_COMMIT:-2f2ac13f27b785c79689b4f5bd628d173b51230e}"
-V1_PATCH="${ROOT_DIR}/release_bundle/chonk-v1.1.patch"
-V2_PATCH="${ROOT_DIR}/patches/chonk-v2-broadening.patch"
-V2_SNIPER_PATCH="${ROOT_DIR}/patches/chonk-v2-sniper-strikes.patch"
-V2_0_PATCH="${ROOT_DIR}/patches/chonk-v2.0.patch"
-V2_0_FIXES_PATCH="${ROOT_DIR}/patches/chonk-v2.0.1-fixes.patch"
-NEMOCHONK_SPARSE_PATCH="${ROOT_DIR}/patches/nemochonk-sparse-fattn.patch"
-V2_0_MMPROJ_PATCH="${ROOT_DIR}/patches/chonk-v2.0-mmproj-on-demand.patch"
-V2_0_2_FIXES_PATCH="${ROOT_DIR}/patches/chonk-v2.0.2-fixes.patch"
-V2_1_PATCH="${ROOT_DIR}/patches/chonk-v2.1.patch"
-V2_0_STACK=(
-  "${V2_0_PATCH}"
-  "${V2_0_FIXES_PATCH}"
-  "${NEMOCHONK_SPARSE_PATCH}"
-  "${V2_0_MMPROJ_PATCH}"
-  "${V2_0_2_FIXES_PATCH}"
-  "${V2_1_PATCH}"
-)
+# Engine commit that patches/chonk-v2.1.patch was exported from. Keep in sync with release-binaries.yml.
+CHONK_ENGINE_COMMIT="${CHONK_ENGINE_COMMIT:-364cd0dc9b9a047ce090eb26b98297d3c966882d}"
+CHONK_PATCH="${ROOT_DIR}/patches/chonk-v2.1.patch"
 
 SRC_DIR="${ROOT_DIR}/llama_src"
 BUILD_DIR=""
@@ -49,8 +33,7 @@ BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
 JOBS="${BUILD_JOBS:-$(nproc 2>/dev/null || echo 8)}"
 USE_VULKAN=0
 PORTABLE=0
-APPLY_V2=0
-APPLY_V2_0=0
+CHONK_FLAGS=0
 FETCH=1
 DRY_RUN=0
 BUNDLE_CUDA_LIBS=0
@@ -64,11 +47,10 @@ Options:
   --build-dir DIR      CMake build dir (default: <src>/build)
   --cuda-archs ARCHS   auto (default, from nvidia-smi), all, native, or a CMake list like "86;89"
   --build-type TYPE    CMake build type (default: Release)
-  --v1.2, --v2         Also apply patches/chonk-v2-broadening.patch and patches/chonk-v2-sniper-strikes.patch on top of v1.1
-  --v2.0, --v2.1       Apply consolidated patches/chonk-v2.0.patch (engine 2f2ac13) plus
-                       v2.0.1/v2.0.2 fixes, sparse attention (#35176), --mmproj-on-demand,
-                       and patches/chonk-v2.1.patch
-  --low-ram            Compatibility alias for --v2.1 (low-RAM engine support is included)
+  --v2.0, --v2.1, --low-ram
+                       Accepted for compatibility. Every build uses patches/chonk-v2.1.patch.
+                       With --no-fetch they still turn on the chonk CMake flags.
+  --v1.2, --v2         Deprecated, same as --v2.1. The v1.x patches are gone.
   --no-fetch           Use --src as-is: no clone, no SHA check, no patching
   --vulkan             Build the Vulkan backend instead of CUDA
   --portable           Build a portable x86-64 AVX2/FMA CPU backend (-DGGML_NATIVE=OFF,
@@ -98,8 +80,10 @@ while [[ $# -gt 0 ]]; do
     --cuda-archs) CUDA_ARCHS="$2"; shift 2 ;;
     --build-type) BUILD_TYPE="$2"; shift 2 ;;
     -j|--jobs) JOBS="$2"; shift 2 ;;
-    --v1.2|--v2) APPLY_V2=1; shift ;;
-    --v2.0|--v2.1|--low-ram) APPLY_V2_0=1; shift ;;
+    --v1.2|--v2)
+      echo "warning: $1 is deprecated and now builds the v2.1 engine (patches/chonk-v2.1.patch)." >&2
+      CHONK_FLAGS=1; shift ;;
+    --v2.0|--v2.1|--low-ram) CHONK_FLAGS=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --vulkan) USE_VULKAN=1; shift ;;
     --portable) PORTABLE=1; shift ;;
@@ -115,6 +99,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 BUILD_DIR="${BUILD_DIR:-${SRC_DIR}/build}"
+
+# A fetched tree always gets the chonk patch. --no-fetch builds any tree, so there
+# the chonk CMake flags stay off unless a version flag asks for them.
+if [[ "${FETCH}" -eq 1 ]]; then
+  CHONK_FLAGS=1
+fi
 
 # A native build tunes ggml-cpu for this host. If this CPU has GFNI, AVX-512,
 # AVX-VNNI or AMX, those instructions can be baked into libggml-cpu.so and the
@@ -188,88 +178,30 @@ resolve_cuda_archs() {
   esac
 }
 
-# Apply a patch unless it is already applied (lets the script be re-run safely).
-apply_patch() {
-  local patch="$1" ws="$2"
-  if [[ ! -f "${patch}" ]]; then
-    echo "error: patch not found: ${patch}" >&2
+# Apply the engine patch unless it is already applied (lets the script be re-run safely).
+# --whitespace=nowarn: two files in the patch end with a blank line.
+apply_chonk_patch() {
+  local name
+  name="$(basename -- "${CHONK_PATCH}")"
+  if [[ ! -f "${CHONK_PATCH}" ]]; then
+    echo "error: patch not found: ${CHONK_PATCH}" >&2
     exit 1
   fi
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "+ git -C ${SRC_DIR} apply --whitespace=${ws} ${patch}"
+    echo "+ git -C ${SRC_DIR} apply --whitespace=nowarn ${CHONK_PATCH}"
     return 0
   fi
-  if git -C "${SRC_DIR}" apply --reverse --check "${patch}" >/dev/null 2>&1; then
-    echo "Already applied: $(basename -- "${patch}")"
+  if git -C "${SRC_DIR}" apply --reverse --check "${CHONK_PATCH}" >/dev/null 2>&1; then
+    echo "Already applied: ${name}"
     return 0
   fi
-  git -C "${SRC_DIR}" apply --whitespace="${ws}" --check "${patch}"
-  git -C "${SRC_DIR}" apply --whitespace="${ws}" "${patch}"
-  echo "Applied: $(basename -- "${patch}")"
-}
-
-# Prints how many leading patches of V2_0_STACK are cleanly applied in SRC_DIR;
-# returns non-zero if SRC_DIR is in a partially patched or corrupted state.
-v2_0_stack_depth() {
-  local n="${#V2_0_STACK[@]}"
-  local k i f ok
-  for ((k = n; k >= 2; k--)); do
-    local upper_files=()
-    while IFS= read -r f; do
-      [[ -n "${f}" ]] && upper_files+=("${f}")
-    done < <(sed -n 's|^diff --git a/.* b/\(.*\)$|\1|p' "${V2_0_STACK[@]:1:k-1}" | sort -u)
-    if [[ "${#upper_files[@]}" -eq 0 ]]; then
-      continue
-    fi
-    local tmp=""
-    tmp="$(mktemp -d)"
-    local exclude_args=()
-    local include_args=()
-    ok=1
-    if git init -q "${tmp}"; then
-      for f in "${upper_files[@]}"; do
-        if [[ ! -f "${SRC_DIR}/${f}" ]]; then
-          ok=0
-          break
-        fi
-        exclude_args+=("--exclude=${f}")
-        include_args+=("--include=${f}")
-        mkdir -p -- "${tmp}/$(dirname -- "${f}")"
-        cp -- "${SRC_DIR}/${f}" "${tmp}/${f}"
-      done
-      if [[ "${ok}" -eq 1 ]]; then
-        for ((i = k - 1; i >= 1; i--)); do
-          if ! git -C "${tmp}" apply --reverse "${V2_0_STACK[i]}" >/dev/null 2>&1; then
-            ok=0
-            break
-          fi
-        done
-      fi
-      if [[ "${ok}" -eq 1 ]]; then
-        if ! git -C "${tmp}" apply --reverse --check "${include_args[@]}" "${V2_0_STACK[0]}" >/dev/null 2>&1 \
-          || ! git -C "${SRC_DIR}" apply --reverse --check "${exclude_args[@]}" "${V2_0_STACK[0]}" >/dev/null 2>&1; then
-          ok=0
-        fi
-      fi
-    else
-      ok=0
-    fi
-    rm -rf -- "${tmp}"
-    if [[ "${ok}" -eq 1 ]]; then
-      echo "${k}"
-      return 0
-    fi
-  done
-
-  if git -C "${SRC_DIR}" apply --reverse --check "${V2_0_STACK[0]}" >/dev/null 2>&1; then
-    echo 1
-    return 0
+  if ! git -C "${SRC_DIR}" apply --whitespace=nowarn --check "${CHONK_PATCH}"; then
+    echo "error: ${SRC_DIR} is partially patched, or was patched by an older chonk.cpp release." >&2
+    echo "       Reset or remove ${SRC_DIR} and run this script again." >&2
+    exit 1
   fi
-  if git -C "${SRC_DIR}" apply --check "${V2_0_STACK[0]}" >/dev/null 2>&1; then
-    echo 0
-    return 0
-  fi
-  return 1
+  git -C "${SRC_DIR}" apply --whitespace=nowarn "${CHONK_PATCH}"
+  echo "Applied: ${name}"
 }
 
 prepare_source() {
@@ -296,78 +228,7 @@ prepare_source() {
     fi
   fi
 
-  if [[ "${APPLY_V2_0}" -eq 1 ]]; then
-    local n="${#V2_0_STACK[@]}"
-    local i ws
-    if [[ "${DRY_RUN}" -eq 1 ]]; then
-      for ((i = 0; i < n; i++)); do
-        ws="error"
-        [[ "${i}" -eq 0 ]] && ws="nowarn"
-        apply_patch "${V2_0_STACK[i]}" "${ws}"
-      done
-      return 0
-    fi
-
-    for ((i = 0; i < n; i++)); do
-      if [[ ! -f "${V2_0_STACK[i]}" ]]; then
-        echo "error: patch not found: ${V2_0_STACK[i]}" >&2
-        exit 1
-      fi
-    done
-
-    local depth=""
-    if ! depth="$(v2_0_stack_depth)"; then
-      echo "error: ${SRC_DIR} appears partially patched (chonk-v2.0.patch stack is not completely applied)." >&2
-      echo "       Reset or remove ${SRC_DIR} and re-run --v2.0 from the clean pinned base." >&2
-      exit 1
-    fi
-    if [[ "${depth}" -eq "${n}" ]]; then
-      local names=()
-      for ((i = 0; i < n; i++)); do
-        names+=("$(basename -- "${V2_0_STACK[i]}")")
-      done
-      local joined="${names[0]}"
-      for ((i = 1; i < n; i++)); do
-        joined+=" + ${names[i]}"
-      done
-      echo "Already applied: ${joined}"
-      return 0
-    fi
-    if [[ "${depth}" -gt 0 ]]; then
-      local applied_names=()
-      for ((i = 0; i < depth; i++)); do
-        applied_names+=("$(basename -- "${V2_0_STACK[i]}")")
-      done
-      local applied_joined="${applied_names[0]}"
-      for ((i = 1; i < depth; i++)); do
-        applied_joined+=" + ${applied_names[i]}"
-      done
-      echo "Already applied: ${applied_joined}"
-    fi
-    for ((i = depth; i < n; i++)); do
-      ws="error"
-      [[ "${i}" -eq 0 ]] && ws="nowarn"
-      apply_patch "${V2_0_STACK[i]}" "${ws}"
-    done
-    return 0
-  fi
-
-  if [[ "${APPLY_V2}" -eq 1 && "${DRY_RUN}" -eq 0 ]] && git -C "${SRC_DIR}" apply --reverse --check "${V2_SNIPER_PATCH}" >/dev/null 2>&1; then
-    echo "Already applied: $(basename -- "${V1_PATCH}") + $(basename -- "${V2_PATCH}") + $(basename -- "${V2_SNIPER_PATCH}")"
-    return 0
-  fi
-
-  if [[ "${APPLY_V2}" -eq 1 && "${DRY_RUN}" -eq 0 ]] && git -C "${SRC_DIR}" apply --reverse --check "${V2_PATCH}" >/dev/null 2>&1; then
-    echo "Already applied: $(basename -- "${V1_PATCH}") + $(basename -- "${V2_PATCH}")"
-    apply_patch "${V2_SNIPER_PATCH}" error
-    return 0
-  fi
-
-  apply_patch "${V1_PATCH}" nowarn
-  if [[ "${APPLY_V2}" -eq 1 ]]; then
-    apply_patch "${V2_PATCH}" error
-    apply_patch "${V2_SNIPER_PATCH}" error
-  fi
+  apply_chonk_patch
 }
 
 CMAKE_ARGS=(
@@ -401,7 +262,7 @@ if [[ "${PORTABLE}" -eq 1 ]]; then
   )
 fi
 
-if [[ "${APPLY_V2_0}" -eq 1 ]]; then
+if [[ "${CHONK_FLAGS}" -eq 1 ]]; then
   CMAKE_ARGS+=("-DLLAMA_BUILD_COMMIT=${CHONK_ENGINE_COMMIT}")
 fi
 
@@ -415,7 +276,7 @@ else
     "-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHS}"
     "-DGGML_CUDA_FA_QUANTS=${CUDA_FA_QUANTS:-all}"
   )
-  if [[ "${APPLY_V2_0}" -eq 1 ]]; then
+  if [[ "${CHONK_FLAGS}" -eq 1 ]]; then
     CMAKE_ARGS+=(
       "-DCMAKE_DISABLE_FIND_PACKAGE_NCCL=ON"
       "-DCMAKE_CUDA_FLAGS=--threads 0"

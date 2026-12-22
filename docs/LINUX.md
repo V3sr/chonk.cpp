@@ -11,7 +11,7 @@ You need git, CMake 3.21+, a C++ compiler and the CUDA toolkit (12.4 or newer, 1
 The script:
 
 1. Fetches llama.cpp at the pinned base commit (`80ca635e13fe0baadbb82861e5937b0400ce7ba2`) into `llama_src/` and checks the SHA.
-2. Applies `release_bundle/chonk-v1.1.patch`. Re-running is safe: an already applied patch is skipped.
+2. Applies [`patches/chonk-v2.1.patch`](../patches/chonk-v2.1.patch), which contains the whole chonk engine. Re-running is safe: an already applied patch is skipped. A source tree patched by an older chonk.cpp release is rejected, so delete `llama_src` once when you upgrade.
 3. Builds `llama-server`, `llama-cli` and `llama-perplexity` for the compute capability `nvidia-smi` reports (for example `86` on an RTX 3090).
 
 Options:
@@ -20,9 +20,8 @@ Options:
 | --- | --- |
 | `--cuda-archs all` | Build the release arch set `75;80;86;89;120a-real` |
 | `--cuda-archs "86;89"` | Build an explicit CMake arch list |
-| `--v1.2`, `--v2` | Also apply `patches/chonk-v2-broadening.patch` and `patches/chonk-v2-sniper-strikes.patch` |
-| `--v2.0`, `--v2.1` | Apply `patches/chonk-v2.0.patch`, `patches/chonk-v2.0.1-fixes.patch`, `patches/nemochonk-sparse-fattn.patch` (backport of `ggml-org/llama.cpp#35176`), `patches/chonk-v2.0-mmproj-on-demand.patch`, `patches/chonk-v2.0.2-fixes.patch`, and `patches/chonk-v2.1.patch` |
-| `--low-ram` | Compatibility alias for `--v2.1` (low-RAM engine support is built into `patches/chonk-v2.1.patch`) |
+| `--v1.2`, `--v2` | Deprecated. Same as `--v2.1`, with a warning |
+| `--v2.0`, `--v2.1`, `--low-ram` | Accepted so older commands keep working. Every build already uses the v2.1 engine |
 | `--no-fetch` | Build an existing `--src` tree as-is |
 | `--vulkan` | Build the Vulkan backend instead of CUDA |
 | `--bundle-cuda-libs` | Copy cudart, cuBLAS and NCCL next to the binaries, for hosts with only the driver |
@@ -43,7 +42,7 @@ podman run --rm -v "$PWD":/src:Z localhost/chonk-linux-build:cuda12.8 --cuda-arc
 
 The container always runs with `--bundle-cuda-libs`, so the CUDA runtime from the image (about 1 GB, mostly cuBLASLt) is copied into `llama_src/build/bin` and the host needs nothing but the NVIDIA driver.
 
-Arguments after the image name go to `build_linux_cuda.sh`, so `--v2`, `--v2.0`, `--vulkan` (needs the Vulkan SDK, not in this image) and the rest work as above. Without GPU passthrough there is no `nvidia-smi` in the container, so pass `--cuda-archs` for your card (`86` for a 3090, `89` for a 4090, `120a-real` for a 5090). Leave it out and you get the full release set `75;80;86;89;120a-real`, which works everywhere but takes longer to build.
+Arguments after the image name go to `build_linux_cuda.sh`, so `--portable`, `--vulkan` (needs the Vulkan SDK, not in this image) and the rest work as above. Without GPU passthrough there is no `nvidia-smi` in the container, so pass `--cuda-archs` for your card (`86` for a 3090, `89` for a 4090, `120a-real` for a 5090). Leave it out and you get the full release set `75;80;86;89;120a-real`, which works everywhere but takes longer to build.
 
 Docker works the same way: replace `podman` with `docker`, drop the `:Z` and add `--user "$(id -u):$(id -g)"` so the build output isn't owned by root.
 

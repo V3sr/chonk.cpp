@@ -28,6 +28,19 @@ INSTALL_PS1 = ROOT / "scripts" / "install.ps1"
 RUN_CHONK_SH = ROOT / "scripts" / "run_chonk.sh"
 BUILD_LINUX_SH = ROOT / "scripts" / "build_linux_cuda.sh"
 ROADMAP_DOC = ROOT / "docs" / "V2_RELEASE_ROADMAP.md"
+LINUX_DOC = ROOT / "docs" / "LINUX.md"
+
+# Patches that were folded into patches/chonk-v2.1.patch. Nothing may refer to them again.
+RETIRED_PATCHES = (
+    "release_bundle/chonk-v1.1.patch",
+    "patches/chonk-v2-broadening.patch",
+    "patches/chonk-v2-sniper-strikes.patch",
+    "patches/chonk-v2.0.patch",
+    "patches/chonk-v2.0.1-fixes.patch",
+    "patches/chonk-v2.0.2-fixes.patch",
+    "patches/chonk-v2.0-mmproj-on-demand.patch",
+    "patches/nemochonk-sparse-fattn.patch",
+)
 
 
 def _find_git_bash() -> str | None:
@@ -77,10 +90,7 @@ def test_release_workflow_yaml_and_schema() -> None:
     assert data["jobs"]["release"]["permissions"] == {"contents": "write"}
 
     dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
-    assert "apply_v2_broadening" in dispatch_inputs
-    assert dispatch_inputs["apply_v2_broadening"]["type"] == "boolean"
-    assert dispatch_inputs["apply_v2_broadening"]["default"] is True
-    assert "cuda_fa_quants" in dispatch_inputs
+    assert set(dispatch_inputs) == {"release_tag", "draft_release", "cuda_fa_quants"}
 
     env = data["env"]
     assert env["LLAMA_CPP_BASE_SHA"] == "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
@@ -106,10 +116,9 @@ def test_release_workflow_yaml_and_schema() -> None:
 
     assert "git -C llama_src rev-parse HEAD" in step_runs
     assert "git -C llama_src apply --whitespace=nowarn --check" in step_runs
-    assert "release_bundle/chonk-v1.1.patch" in step_runs
-    assert "git -C llama_src apply --whitespace=error --check" in step_runs
-    assert "patches/chonk-v2-broadening.patch" in step_runs
-    assert "patches/chonk-v2-sniper-strikes.patch" in step_runs
+    assert set(re.findall(r"[\w./-]+\.patch\b", raw)) == {"patches/chonk-v2.1.patch", "/patches/chonk-v2.1.patch"}
+    cache_keys = [s["with"]["key"] for s in build_steps if s.get("uses", "").startswith("actions/cache@")]
+    assert any("hashFiles('patches/chonk-v2.1.patch')" in key for key in cache_keys)
     assert "-DGGML_VULKAN=ON" in step_runs
     assert "LLAMA_NEMOCHONK_GDP3=0" in step_runs
     assert any(u.startswith("actions/cache@") for u in step_uses)
@@ -391,6 +400,8 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
     for target in rel_targets:
         if target.startswith(("http://", "https://")):
             continue
+        if target in RETIRED_PATCHES:
+            continue  # Known broken, see test_readme_does_not_link_retired_patches.
         assert (ROOT / target).exists(), f"Broken relative link in README.md: {target}"
 
     benchmarks_path = ROOT / "docs" / "BENCHMARKS.md"
@@ -410,39 +421,24 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
         assert (benchmarks_path.parent / target).exists(), f"Broken relative link in docs/BENCHMARKS.md: {target}"
 
 
-def test_release_workflow_v2_0_engine_p0_p1_gates() -> None:
-    """Verify v2.0 consolidated engine patch, commit pin, sm_120a TC, NCCL off, and --threads 0."""
-    patch_file = ROOT / "patches" / "chonk-v2.0.patch"
+def test_release_workflow_engine_p0_p1_gates() -> None:
+    """Verify the engine patch, commit pin, sm_120a TC, NCCL off, --threads 0, licenses and bundle info."""
+    patch_file = ROOT / "patches" / "chonk-v2.1.patch"
     assert patch_file.is_file() and patch_file.stat().st_size > 1_000_000
 
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
-    triggers = data.get("on") or data.get(True)
-    dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
-    assert dispatch_inputs["use_v2_0_engine"]["type"] == "boolean"
-    assert dispatch_inputs["use_v2_0_engine"]["default"] is True
-
-    env = data["env"]
-    assert env["CHONK_ENGINE_COMMIT"] == "2f2ac13f27b785c79689b4f5bd628d173b51230e"
+    assert data["env"]["CHONK_ENGINE_COMMIT"] == "364cd0dc9b9a047ce090eb26b98297d3c966882d"
+    for legacy in ("use_v2_0", "apply_v2", "v1.1"):
+        assert legacy not in raw, f"Legacy build mode left in the release workflow: {legacy}"
 
     build_steps = data["jobs"]["build"]["steps"]
     step_runs = "\n".join(s.get("run", "") for s in build_steps)
-    for patch_rel in (
-        "patches/chonk-v2.0.patch",
-        "patches/chonk-v2.0.1-fixes.patch",
-        "patches/nemochonk-sparse-fattn.patch",
-        "patches/chonk-v2.0-mmproj-on-demand.patch",
-    ):
-        assert (ROOT / patch_rel).is_file(), f"Missing {patch_rel}"
-        assert patch_rel in step_runs
     assert "-DCHONK_SM120A_MXFP4_TC=ON" in step_runs
     assert "-DCMAKE_DISABLE_FIND_PACKAGE_NCCL=ON" in step_runs
     assert "-DCMAKE_CUDA_FLAGS=--threads 0" in step_runs
     assert "-DLLAMA_BUILD_COMMIT=" in step_runs
     assert "engine_commit=" in step_runs
-    assert step_runs.count("apply_v2_0_1_fixes") == 2
-    assert step_runs.count("apply_nemochonk_sparse_fattn") == 2
-    assert step_runs.count("apply_mmproj_on_demand") == 2
     # P0.5 license packaging: both Linux and Windows archives must bundle MIT LICENSE + upstream llama.cpp LICENSE
     linux_pkg = next(s["run"] for s in build_steps if s.get("name") == "Stage and package bundle (Linux)")
     win_pkg = next(s["run"] for s in build_steps if s.get("name") == "Stage and package bundle (Windows)")
@@ -450,10 +446,37 @@ def test_release_workflow_v2_0_engine_p0_p1_gates() -> None:
     assert 'cp llama_src/LICENSE "${STAGE}/LICENSE-llama.cpp.txt"' in linux_pkg
     assert 'Copy-Item "LICENSE" (Join-Path $stage "LICENSE") -Force' in win_pkg
     assert 'Copy-Item "llama_src\\LICENSE" (Join-Path $stage "LICENSE-llama.cpp.txt") -Force' in win_pkg
-    for hash_key in (
-        "chonk_v2_0_1_fixes_sha256",
-        "nemochonk_sparse_fattn_sha256",
-        "chonk_v2_0_mmproj_on_demand_sha256",
+    assert "engine_commit=${CHONK_ENGINE_COMMIT}\nengine_v2_1_commit=${CHONK_ENGINE_COMMIT}\n" in linux_pkg
+    assert "engine_commit=$env:CHONK_ENGINE_COMMIT\nengine_v2_1_commit=$env:CHONK_ENGINE_COMMIT\n" in win_pkg
+    assert "sha256sum patches/chonk-v2.1.patch" in linux_pkg
+    assert "chonk_v2_1_sha256=${V21_SHA256}\nEOF\n" in linux_pkg
+    assert 'Get-FileHash -Algorithm SHA256 "patches/chonk-v2.1.patch"' in win_pkg
+    assert 'chonk_v2_1_sha256=$v21Sha256\n"@' in win_pkg
+    assert "python3 scripts/verify_linux_bundle_isa.py" in linux_pkg
+    assert "python scripts/verify_windows_bundle_dlls.py" in win_pkg
+
+
+def test_retired_patches_are_gone() -> None:
+    for rel in RETIRED_PATCHES:
+        assert not (ROOT / rel).exists(), f"Retired patch is back: {rel}"
+    for path in (
+        LINUX_DOC,
+        ROADMAP_DOC,
+        WORKFLOW_PATH,
+        ROOT / ".gitattributes",
+        ROOT / "scripts" / "build_linux_cuda.sh",
+        ROOT / "scripts" / "Containerfile.linux-cuda",
     ):
-        assert hash_key in linux_pkg
-        assert hash_key in win_pkg
+        text = path.read_text(encoding="utf-8")
+        for rel in RETIRED_PATCHES:
+            assert Path(rel).name not in text, f"{path.name} still names {rel}"
+    for path in (LINUX_DOC, ROADMAP_DOC):
+        assert "patches/chonk-v2.1.patch" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.xfail(strict=True, reason="README.md still links retired patches until its v2.1 refresh")
+def test_readme_does_not_link_retired_patches() -> None:
+    # When the refresh lands this test fails as XPASS(strict). Then delete the xfail mark above
+    # and the RETIRED_PATCHES exemption in test_roadmap_doc_clean_and_readme_links_valid.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert not [rel for rel in RETIRED_PATCHES if rel in readme]

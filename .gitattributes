@@ -1,7 +1,7 @@
 # Keep the original bytes for the matrix file hashes and Unix patch tools.
 docs/receipts/rtx3090_v2_*.json -text whitespace=cr-at-eol
-release_bundle/chonk-v1.1.patch text eol=lf
-patches/*.patch text eol=lf
+# Blank context lines in a patch are a single space, so do not flag them as trailing whitespace.
+patches/*.patch text eol=lf whitespace=-blank-at-eol
 *.sh text eol=lf
 
 # Notebook, figure and trace generators, and release verification.

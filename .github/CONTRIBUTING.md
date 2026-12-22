@@ -11,7 +11,7 @@ Give the smallest public input that shows the problem. Include the release tag o
 For launcher changes, add a regression case under [tests](../tests/) and run the launcher tests from the repository root with Python 3 and pytest.
 
 ```bash
-python -m pytest -q tests/test_launcher_defaults.py
+python -m pytest -q tests/test_launcher.py
 ```
 
 For a Linux CUDA change, follow the [build guide](../docs/LINUX.md). Include the upstream revision and patch order. Say which operating systems, drivers and GPUs you actually tested. Label CPU-only checks and list any skipped tests.

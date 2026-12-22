@@ -1,0 +1,348 @@
+"""CPU-only tests for the engine patch: patches/chonk-v2.1.patch over the pinned llama.cpp base.
+
+Zero GPU usage, zero network calls. The apply test needs a local llama.cpp checkout
+that contains the pinned commit (CHONK_LLAMA_SRC or ./llama_src).
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import subprocess
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+PINNED_BASE_COMMIT = "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
+PATCH = ROOT / "patches" / "chonk-v2.1.patch"
+
+
+@pytest.fixture(scope="module")
+def patch_text() -> str:
+    # Decode the bytes: text mode would hide CR bytes.
+    return PATCH.read_bytes().decode("utf-8")
+
+
+@pytest.fixture(scope="module")
+def added(patch_text: str) -> str:
+    """Every line the patch adds, without the leading "+"."""
+    return "\n".join(
+        line[1:]
+        for line in patch_text.split("\n")
+        if line.startswith("+") and not line.startswith("+++")
+    )
+
+
+def _missing(text: str, sentinels: tuple[str, ...]) -> list[str]:
+    return [s for s in sentinels if s not in text]
+
+
+def _git(*args: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *map(str, args)], capture_output=True, text=True, encoding="utf-8", check=False
+    )
+
+
+def _find_pinned_llama_repo() -> Path | None:
+    candidates: list[Path] = []
+    env_repo = os.environ.get("CHONK_LLAMA_SRC")
+    if env_repo:
+        candidates.append(Path(env_repo))
+    candidates.append(ROOT / "llama_src")
+    for candidate in candidates:
+        if not (candidate / ".git").exists():
+            continue
+        if _git("-C", candidate, "cat-file", "-e", f"{PINNED_BASE_COMMIT}^{{commit}}").returncode == 0:
+            return candidate
+    return None
+
+
+# --- the patch file -----------------------------------------------------------------
+
+
+def test_the_engine_is_exactly_one_patch() -> None:
+    assert [p.name for p in sorted(ROOT.rglob("*.patch")) if "llama_src" not in p.parts] == [PATCH.name]
+
+
+def test_patch_lf_and_no_trailing_whitespace() -> None:
+    raw = PATCH.read_bytes()
+    assert len(raw) > 2000, "Engine patch unexpectedly small"
+    assert b"\r" not in raw, f"CR byte found in {PATCH.name}"
+    assert b"\0" not in raw and b"GIT binary patch" not in raw, "Engine patch must be plain text"
+    trailing = [
+        lineno
+        for lineno, line in enumerate(raw.decode("utf-8").splitlines(), start=1)
+        if line.startswith("+") and not line.startswith("+++") and line.endswith((" ", "\t"))
+    ]
+    assert not trailing, f"Trailing whitespace on added lines: {trailing[:10]}"
+
+
+def test_patch_touches_expected_files_once(patch_text: str) -> None:
+    files = re.findall(r"^diff --git a/(.+?) b/\1$", patch_text, flags=re.MULTILINE)
+    assert len(files) == len(re.findall(r"^diff --git ", patch_text, flags=re.MULTILINE)), "Renames in the patch"
+    assert len(files) == len(set(files)), "A file appears twice"
+    expected = {
+        "common/speculative.cpp",
+        "ggml/include/ggml-cuda.h",
+        "ggml/src/ggml-cuda/ggml-cuda.cu",
+        "ggml/src/ggml-cuda/gated-delta-net-mma.cu",
+        "ggml/src/ggml-cuda/graph-cache-validate.h",
+        "ggml/src/ggml-cuda/graph.cuh",
+        "ggml/src/ggml-cuda/internal-ops.cu",
+        "ggml/src/ggml-cuda/internal-ops.cuh",
+        "src/chonk-multiuser.h",
+        "src/llama-context.cpp",
+        "src/llama-graph.cpp",
+        "src/llama-graph.h",
+        "src/llama-moe-cache.cpp",
+        "src/llama-moe-cache.h",
+        "src/models/deepseek2.cpp",
+        "src/models/deepseek4.cpp",
+        "src/models/nemochonk.cpp",
+        "src/models/qwen35moe.cpp",
+        "src/models/qwen3next.cpp",
+        "src/models/qwen4exp.cpp",
+        "tests/test-draft-fit.cpp",
+    }
+    assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
+
+
+# --- features that must stay in the engine --------------------------------------------
+
+FEATURES: dict[str, tuple[str, ...]] = {
+    "moe-prefetch-all-families": (
+        "LLAMA_CHONK_MOE_PREFETCH",
+        "LLAMA_NEMOCHONK_MOE_PREFETCH",
+        "configured_max_in_graph",
+        "after_lookup",
+        "between_passes",
+        "defer_after_lookup",
+    ),
+    "graph-shape-cache": (
+        "static constexpr size_t max_slots = 128;",
+        "std::array<slot, max_slots> slots = {};",
+        "LLAMA_CUDA_GRAPH_SLOTS",
+        "active_slots()",
+    ),
+    # Default 32 rows, env override capped at 64.
+    "in-graph-window": (
+        "LLAMA_MOE_CACHE_MAX_IN_GRAPH",
+        "return rows > 0 && *end == '\\0' ? int32_t(std::min(rows, 64L)) : 32;",
+        "static const int64_t limit = chonk_configured_graph_rows();",
+        "static constexpr int64_t max_batch = 64;",
+        "g.n_slots / n_expert_used",
+    ),
+    "draft-verify-buckets": (
+        "LLAMA_SPEC_VERIFY_BUCKETS",
+        "common_speculative_bucket_draft_len",
+    ),
+    "prefill-stream-lookahead": (
+        "LLAMA_MOE_PREFILL_STREAM_LOOKAHEAD",
+        "LLAMA_MOE_PREFILL_LOOKAHEAD_K",
+        'enabled_default_true("LLAMA_MOE_PREFILL_STREAM_LOOKAHEAD")',
+        "bool llama_moe_cache::prestage_layer(size_t ordinal)",
+        "cache.prestage_layer(j + 1)",
+        "ggml_cuda_prefill_flush",
+        # The bounce producer is joined before stage_layer mutates shared plan/stats/transfer state.
+        "if (!p.join())",
+        # Delta padding never overwrites a pre-staged selected expert.
+        "const bool pad_next = p.selective && last < lru.n_expert && !used[last];",
+        # Telemetry keys in MOE_CACHE_STATS.
+        "prefill_lookahead",
+        "prefill_prestaged_pairs",
+        "prefill_prestage_hit_pairs",
+    ),
+    "split-join-cache-fill": (
+        "LLAMA_MOE_CACHE_SPLIT_JOIN",
+        "cache_split_join_enabled",
+        "cache_join_fill_for",
+        "cache_join_fill_at",
+        "cache_join_fills",
+        "cache_fill_unwrap",
+        "cache_node_depends_on_fill",
+        "cache_node_reads_rows",
+        "struct open_fill",
+        # Fusion safety: pre-join sibling MUL_MAT_ID nodes that share src[2] before ggml_cuda_try_fuse.
+        "sib->op == GGML_OP_MUL_MAT_ID && sib->src[2] == node->src[2]",
+    ),
+    # The device is selected even when prestage already waited on the free bank.
+    "prefill-device-selection": (
+        "GGML_BACKEND_API bool ggml_cuda_prefill_set_device(struct ggml_cuda_prefill * p);",
+        "bool ggml_cuda_prefill_set_device(ggml_cuda_prefill * p)",
+        "return p && cudaSetDevice(p->device) == cudaSuccess;",
+        "return ggml_cuda_prefill_set_device(p) &&",
+        "if (has_prestage ? !ggml_cuda_prefill_set_device(p.cuda) : !ggml_cuda_prefill_begin(p.cuda, bank))",
+    ),
+    "ngram-acceptance-accounting": (
+        "virtual void on_draft_truncated(llama_seq_id /*seq_id*/, size_t /*n_draft*/) {}",
+        "void on_draft_truncated(llama_seq_id seq_id, size_t n_draft) override",
+        "sinfos[seq_id].n_draft_last = n_draft;",
+        "impl->on_draft_truncated(seq_id, result.size());",
+        "GGML_ASSERT(result_q.empty() || result_q.size() == result.size());",
+    ),
+    # Issue #9: margin (>= 64 MiB) and headroom (>= 256 MiB) before the MoE cache borrows the
+    # compute buffer, and a refused borrow says why.
+    "issue-9-borrow-guards": (
+        "static size_t moe_borrow_margin(size_t need, size_t divisor, bool wide) {",
+        "std::max({ need/divisor, need/4, size_t(64) << 20 })",
+        "moe_borrow_budget(",
+        "if (wide && (avail <= (size_t(256) << 20) || avail > total || total == SIZE_MAX)) {",
+        "insufficient headroom for MoE cache borrowing",
+        "LLAMA_MOE_CACHE_BORROW=1 has no effect: %s",
+        "dropped the borrowed group of %zu layers",
+        # Every sched_graph_realloc invalidates the borrowed banks.
+        "lctx->moe_cache->borrow_invalidate();",
+    ),
+    # Issue #9: the CUDA graph cache also watches the source pointers of custom/cache_fill nodes.
+    "issue-9-graph-cache-watches": (
+        "uint8_t      kind;",
+        "const bool watch_io = node->op == GGML_OP_MUL_MAT_ID || node->op == GGML_OP_CUSTOM;",
+        "GGML_CUDA_GRAPH_WATCH_NODE_SRC",
+        "GGML_CUDA_GRAPH_VERIFY",
+        "GGML_CUDA_DISABLE_GRAPHS",
+    ),
+    "pr-10-low-ram": (
+        "LLAMA_MOE_PIN_EXPERTS",
+        "LLAMA_MOE_CACHE_WILLNEED",
+    ),
+    "pr-13-mmproj-on-demand": (
+        "--mmproj-on-demand",
+        "mtmd_on_demand_guard",
+        "if (on_demand)",
+        "failed to reset on-demand scheduler",
+    ),
+    "pr-14-sparse-attention": (
+        "int64_t   n_kv_max) const",
+        "auto * kv_rows = mask ? nullptr : inp->self_attn_mask.rows;",
+        "il, mask, mask ? hparams.indexer_top_k : 0);",
+    ),
+    "v2.0.1-fixes": (
+        'return neg_env != env ? neg_env : "";',
+        "const bool host_part_bound = hp.ok && !hp.cold_ok;",
+        "in-graph MoE cache/prefetch disabled",
+    ),
+    "v2.0.2-fixes": (
+        "params_base.fit_params || params_base.moe_cache_fit",
+        "[chonk] in_graph=",
+        "chonk_multiuser_rs_draft_cap",
+    ),
+    "draft-vram-fit": (
+        "common_fit_target",
+        "common_fit_draft_reserve",
+        "common_fit_draft_uses_device",
+    ),
+    # Shorter batches take the generic kernel.
+    "gdp3-mma-min-batch": ("dst->src[0]->ne[2] >= 64",),
+    "v2.1-kernels": (
+        "CHONK_INDEXER_TC",
+        "CHONK_PREFILL_Q8_MXFP8_TC",
+        "CHONK_GDP3_STREAM_OVERLAP",
+        "CHONK_SM120A_MXFP4_TC",
+    ),
+}
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+def test_patch_keeps_feature(feature: str, added: str) -> None:
+    missing = _missing(added, FEATURES[feature])
+    assert not missing, f"{feature}: missing from the lines the patch adds: {missing}"
+
+
+def test_prefill_producer_never_skips_device_selection(added: str) -> None:
+    assert "if (!has_prestage && !ggml_cuda_prefill_begin(p.cuda, bank))" not in added
+
+
+def test_small_expert_count_clamp_bounds(added: str) -> None:
+    assert "if (n_expert <= 0)" in added
+    assert "const size_t max_k = std::max<size_t>(1, size_t(n_expert) / 2);" in added
+    assert "const size_t min_k = std::min<size_t>(32, max_k);" in added
+    assert "const size_t min_k = std::min<size_t>(32, size_t(n_expert));" not in added
+
+    # The clamp precondition (1 <= min_k <= max_k) holds for all N >= 1, including Mixtral N=8 and 1 <= N < 64.
+    for n_expert in range(1, 513):
+        max_k = max(1, n_expert // 2)
+        min_k = min(32, max_k)
+        assert 1 <= min_k <= max_k, f"Invalid clamp bounds for N={n_expert}: min_k={min_k}, max_k={max_k}"
+        for ubatch_tokens in (1, 16, 64, 512, 2048, 8192, 32768):
+            raw = (ubatch_tokens * n_expert) // 8192
+            k_tok = max(min_k, min(raw, max_k))
+            assert min_k <= k_tok <= max_k
+            if n_expert >= 64:
+                assert min_k == 32 and max_k == n_expert // 2
+
+
+# --- live apply on the pinned base ----------------------------------------------------
+
+
+def test_patch_applies_and_reverses_cleanly_on_pinned_base(tmp_path: Path) -> None:
+    repo = _find_pinned_llama_repo()
+    if repo is None:
+        pytest.skip("Set CHONK_LLAMA_SRC to a local checkout containing the pinned base commit")
+
+    work = tmp_path / "llama_verify"
+    clone = _git("clone", "--shared", "--no-checkout", repo, work)
+    assert clone.returncode == 0, clone.stderr
+    for key, value in (("core.longpaths", "true"), ("core.autocrlf", "false")):
+        assert _git("-C", work, "config", key, value).returncode == 0
+    checkout = _git("-C", work, "checkout", "--detach", PINNED_BASE_COMMIT)
+    assert checkout.returncode == 0, checkout.stderr
+
+    # nowarn: two files the patch adds end with a blank line.
+    for args in (("--whitespace=nowarn", "--check"), ("--whitespace=nowarn",)):
+        applied = _git("-C", work, "apply", *args, PATCH)
+        assert applied.returncode == 0, f"git apply {args} failed: {applied.stderr}"
+    assert _git("-C", work, "diff", "HEAD").stdout, "The patch changed nothing"
+
+    # Spot-check the patched files, not only the patch text.
+    moe_cache_cpp = (work / "src" / "llama-moe-cache.cpp").read_text(encoding="utf-8")
+    assert not _missing(
+        moe_cache_cpp,
+        (
+            "static const int64_t limit = chonk_configured_graph_rows();",
+            "g.n_slots / n_expert_used",
+            "has_prestage ? !ggml_cuda_prefill_set_device(p.cuda) : !ggml_cuda_prefill_begin(p.cuda, bank)",
+            "const size_t max_k = std::max<size_t>(1, size_t(n_expert) / 2);",
+            "const size_t min_k = std::min<size_t>(32, max_k);",
+        ),
+    )
+    speculative_cpp = (work / "common" / "speculative.cpp").read_text(encoding="utf-8")
+    assert not _missing(
+        speculative_cpp,
+        (
+            "impl->on_draft_truncated(seq_id, result.size());",
+            "sinfos[seq_id].n_draft_last = n_draft;",
+            "GGML_ASSERT(result_q.empty() || result_q.size() == result.size());",
+        ),
+    )
+
+    reversed_ = _git("-C", work, "apply", "--reverse", "--whitespace=nowarn", PATCH)
+    assert reversed_.returncode == 0, f"reverse failed: {reversed_.stderr}"
+    status = _git("-C", work, "status", "--porcelain")
+    assert status.returncode == 0 and status.stdout == "", f"Dirty tree after reverse: {status.stdout}"
+    diff = _git("-C", work, "diff", "--binary", "HEAD")
+    assert diff.returncode == 0 and diff.stdout == "", "Reverse apply left a diff"
+
+
+# --- both workflows run the apply test above --------------------------------------------
+
+
+def test_ci_preflight_provides_the_pinned_repo() -> None:
+    workflow = ROOT / ".github" / "workflows" / "ci-preflight.yml"
+    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    steps = data["jobs"]["preflight"]["steps"]
+    fetch = next(s for s in steps if s.get("name") == "Fetch pinned llama.cpp base for patch apply tests")
+    assert PINNED_BASE_COMMIT in fetch["run"]
+    test_step = next(s for s in steps if s.get("name") == "Run CPU-only test suite")
+    assert test_step["env"]["CHONK_LLAMA_SRC"] == "${{ github.workspace }}/llama_src"
+
+
+def test_release_workflow_resolve_config_provides_the_pinned_repo() -> None:
+    workflow = ROOT / ".github" / "workflows" / "release-binaries.yml"
+    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    assert data["env"]["LLAMA_CPP_BASE_SHA"] == PINNED_BASE_COMMIT
+    steps = data["jobs"]["resolve-config"]["steps"]
+    fetch = next(s for s in steps if s.get("name") == "Fetch pinned llama.cpp base for patch apply tests")
+    assert ("${LLAMA_CPP_BASE_SHA}" in fetch["run"]) or (PINNED_BASE_COMMIT in fetch["run"])
+    test_step = next(s for s in steps if s.get("name") == "Run CPU-only test suite")
+    assert test_step["env"]["CHONK_LLAMA_SRC"] == "${{ github.workspace }}/llama_src"
