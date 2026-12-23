@@ -2,7 +2,7 @@
 
 ## v2.3 prefill and serving update (RTX 5090 & RTX 3090)
 
-Engine commit `80cdf04eabbe6077debf7a4d00ac4fe74be75f92` (`v2.3-rc1`), NemoChonk-Nano-95B-A7B `Q8_0-MXFP4`. Every v2.3 kernel below is off by default. The v2.1 settings ran on the same v2.3 build with the new kernels off.
+Engine commit `80cdf04eabbe6077debf7a4d00ac4fe74be75f92` (`v2.3-rc1`), NemoChonk-Nano-95B-A7B `Q8_0-MXFP4`. Every v2.3 kernel below is off by default in the engine. The v2.1 settings ran on the same v2.3 build with the new kernels off.
 
 ### RTX 5090 32 GB prefill (Linux, PCIe 5.0 x16, driver 595.91.07)
 
@@ -22,7 +22,14 @@ Settings for the v2.3 rows, on top of the v2.1 prefill settings:
 - `mxf8f6f4`: add `CHONK_SM120A_MXFP4_TC=1`
 - `mxf4nvf4`: add `CHONK_SM120A_MXFP4_TC=1 CHONK_SM120A_MXFP4_TC_FP4=1`
 
-`chonk_launch.py` removes an inherited `CHONK_SM120A_MXFP4_TC` and sets it to 0, so the last two rows need `llama-server` directly.
+`chonk_launch.py` sets these for NemoChonk on CUDA, except with `--disk-stream`. It replaces inherited values of these variables.
+
+| GPU | Default | Opt-in |
+| - | - | - |
+| RTX 50-series (`sm_120` or later) | BF16 `gdp3_v3`, conv fusion, `shared_overlap`, MXFP8, `mxf8f6f4` | `--full-tail-sweep` for the `mxf8f6f4` row, plus `--blackwell-fp4-prefill` for the `mxf4nvf4` row |
+| RTX 30 and 40-series, A100, H100 (`sm_80` to `sm_90`) | exact `gdp3_v3`, conv fusion, `shared_overlap` | `--full-tail-sweep` |
+
+*The defaults leave `CHONK_SWEEP_FULL_TAIL` at 0 to keep the checkpoint 4 tokens before the end of the prompt. Every row with `mxf8f6f4`, `mxf4nvf4` or `shared_overlap` ran with it at 1, so we have not timed the exact default combination. The decode and serving runs below did not turn on the v2.3 prefill kernels. `--preset quality` keeps exact GDP and `Q8_0` experts on every GPU.*
 
 ### RTX 5090 single user
 

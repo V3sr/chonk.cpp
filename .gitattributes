@@ -7,6 +7,8 @@ patches/*.patch text eol=lf whitespace=-blank-at-eol
 chonk_launch.py text eol=lf
 scripts/install.ps1 text eol=lf
 docs/CLIENTS.md text eol=lf
+scripts/check_v30_seams.py text eol=lf
+scripts/analyze_glm54_trace.py text eol=lf
 
 # Notebook, figure, trace, example, and release helper scripts.
 release_bundle/** linguist-documentation

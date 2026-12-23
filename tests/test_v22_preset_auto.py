@@ -169,13 +169,13 @@ def test_tier_spellings(spelling):
 @pytest.mark.parametrize("override", ({"vram_gib": 24}, {"vram_tier": "24"}))
 @pytest.mark.parametrize("preset", (None, "auto"))
 def test_vram_override_keeps_blackwell(override, preset):
-    # v2.1 Gate 2 P2: an override replaced compute_cap and silently dropped MXFP8 and BF16.
+    # v2.1 Gate 2 P2: an override replaced compute_cap and silently dropped the Blackwell prefill kernels.
     p = plan("NemoChonk-95B.gguf", preset=preset, smi_runner=smi("12.0", 32607), **override)
     assert (p.gpu.compute_cap, p.gpu.sm_arch) == ("12.0", "sm_120")
     assert p.profile.tier == "24GB"
     assert p.env["CHONK_PREFILL_Q8_MXFP8_TC"] == "1"
     assert p.env["CHONK_GDP3_MMA_MODE"] == "bf16"
-    assert p.env["CHONK_SM120A_MXFP4_TC"] == "0"
+    assert p.env["CHONK_SM120A_MXFP4_TC"] == "1"
 
 
 def test_vram_override_without_blackwell():
@@ -194,6 +194,7 @@ def test_real_launch_with_override_keeps_blackwell(monkeypatch, tmp_path):
     assert cl.main(args) == 0
     assert calls[0][0] == "nvidia-smi" and calls[1][0].endswith("llama-server") and len(calls) == 2
     assert calls[1][1]["CHONK_PREFILL_Q8_MXFP8_TC"] == "1"
+    assert calls[1][1]["CHONK_SM120A_MXFP4_TC"] == "1"
 
 
 def test_vram_override_survives_missing_nvidia_smi():

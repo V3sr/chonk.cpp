@@ -101,6 +101,21 @@ On Windows the read hints use `PrefetchVirtualMemory` and bulk reads use unbuffe
 
 Run this mode without a draft model. Most of the decode time is the upload of missing experts to the GPU, at 6 to 7 GB/s on PCIe 3.0. Each draft token selects its own experts, and the server uploads the misses before it knows if the token is accepted. Without the draft, each pass uploads the experts of one token, and the VRAM of the draft goes to the MoE cache. The launcher prints a warning when `--disk-stream` and `--draft` come together.
 
+### GLM-5.4 and DeepSeek-V4.1-Flash
+
+`chonk_launch.py` recognizes both from the GGUF header (`glm-loop` and `deepseek41`). They need a v3.0 engine. There are no speed measurements for GLM-5.4 yet.
+
+- **GLM-5.4:** Uses the MoE cache on every GPU. If the model is over 0.75x the free RAM, the file is mapped (`-lm auto`) instead of copied. Over 1.2x, missing experts are read with direct I/O during decode. With `--draft` it adds `--swa-full`.
+- **DeepSeek-V4.1-Flash:** Runs from VRAM if the estimated size fits, otherwise with the MoE cache.
+
+| Option (CUDA, v3.0 engine) | Effect |
+|---|---|
+| `--nvme-direct-decode auto\|on\|off` | Direct I/O for missing experts during decode. `auto` follows the GLM-5.4 rule above |
+| `--nvme-threads N` | Reader threads for direct I/O, 1 to 32 |
+| `--expert-set PATH` | Fills the MoE cache at the start from a ranking of experts |
+| `--route-trace PATH` | Records the selected experts for `scripts/analyze_glm54_trace.py`. Slower, so leave it off for speed benchmarks |
+| `--suffix-patterns` | Extends MTP drafts with repeated patterns. Needs `--draft`, `-np 1` and `--temp 0` |
+
 ### Measurements
 
 Contributed with PR #10, on the v1.2 engine unless a note says otherwise. RTX 3060 12 GB, 31 GiB RAM, i9-10900KF, NVMe at 3.4 GB/s, 8K context.

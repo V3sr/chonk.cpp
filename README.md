@@ -103,7 +103,7 @@ On a Windows RTX 3090, both servers returned HTTP 200. We checked status only an
 
 ## What's New in v2.3
 
-- **Faster long prefill (opt-in):** On one RTX 5090, PP32K rose from `11,620` tok/s with v2.1 settings to **`13,355`** with FP8 activations and **`14,212`** with FP4 activations. On an RTX 3090 it rose from `4,016` to **`4,332`**.
+- **Faster long prefill:** On one RTX 5090, PP32K rose from `11,620` tok/s with v2.1 settings to **`13,355`** with FP8 activations and **`14,212`** with FP4 activations. On an RTX 3090 it rose from `4,016` to **`4,332`**. `chonk` now turns on the new sweep kernels for NemoChonk, plus the FP8 expert kernel on RTX 50-series cards. FP4 (`--blackwell-fp4-prefill`) and the full-prompt sweep (`--full-tail-sweep`) are opt-in. The runs above used the full-prompt sweep, and the RTX 3090 run used BF16 GDP, so the defaults are not timed yet.
 - **Longer draft checks after repeated text (opt-in):** `CHONK_ADAPTIVE_SUFFIX_W=1` verifies up to 32 rows after an exact match. On the RTX 5090, four of five prompts ran 3.3% to 4.8% faster and one ran 0.3% slower, with the same tokens as the control.
 - **Phase-pure serving (opt-in):** `--phase-pure-waves` keeps prefill and decode in separate batches, for long prompts mixed with active decodes. It cut short-prompt throughput at 32 users from `715.6` to `481.7` tok/s, so it stays off by default.
 - **CPU help for cache misses (opt-in):** On an RTX 3090, `--hetero-moe` with the longer draft checks ran a new Rust prompt 20.0% faster and the cold prompt 17.3% slower. Output is not guaranteed bit-exact.
@@ -117,7 +117,7 @@ On a Windows RTX 3090, both servers returned HTTP 200. We checked status only an
 | RTX 5090 | 11,620 | 12,086 | N/A | **13,355** | **14,212** |
 | RTX 3090 | 4,016 | 4,147 | **4,332** | N/A | N/A |
 
-*Each row compares runs on one machine. The RTX 3090 values are the better of two runs, and its v2.1 settings use exact GDP. The v2.3 kernels are off by default, and the FP8 and FP4 expert kernels need `llama-server` directly because `chonk` turns them off. [Settings, both runs and limits](docs/BENCHMARKS.md#v23-prefill-and-serving-update-rtx-5090--rtx-3090). The GPUs & Speed table below still shows v2.0 results.*
+*Each row compares runs on one machine. The RTX 3090 values are the better of two runs, and its v2.1 settings use exact GDP. All v2.3 columns used the full-prompt sweep, which `chonk` keeps off unless you pass `--full-tail-sweep`. [Settings, both runs and limits](docs/BENCHMARKS.md#v23-prefill-and-serving-update-rtx-5090--rtx-3090). The GPUs & Speed table below still shows v2.0 results.*
 
 ## What's New in v2.2
 

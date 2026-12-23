@@ -817,8 +817,15 @@ SWEEP = {
     "CHONK_PP_DIRECT_TOPK_FA": "1",
     "CHONK_DSA_RADIX_TOPK_2PASS": "1",
 }
+V23_SWEEP = {
+    "CHONK_GDP3_V3": "1",
+    "CHONK_GDP_CONV_FUSE_V2": "1",
+    "CHONK_SWEEP_SHARED_OVERLAP": "1",
+    "CHONK_SM120A_MXFP4_TC_FP4": "0",
+    "CHONK_SWEEP_FULL_TAIL": "0",
+}
 OLDER_GPU = {"CHONK_SM120A_MXFP4_TC": "0", "CHONK_PREFILL_Q8_MXFP8_TC": "0", "CHONK_GDP3_MMA_MODE": "exact"}
-BLACKWELL = {"CHONK_SM120A_MXFP4_TC": "0", "CHONK_PREFILL_Q8_MXFP8_TC": "1", "CHONK_GDP3_MMA_MODE": "bf16"}
+BLACKWELL = {"CHONK_SM120A_MXFP4_TC": "1", "CHONK_PREFILL_Q8_MXFP8_TC": "1", "CHONK_GDP3_MMA_MODE": "bf16"}
 ALWAYS = {
     "CHONK_MULTI_SHAPE_GF_CACHE": "1",
     "CHONK_SM120_MXFP4_W4A4": "0",
@@ -853,7 +860,7 @@ def subset(env, want):
 ])
 @pytest.mark.parametrize("mode", [{}, {"pin_experts": True, "force_cmoe": True}])
 def test_nemochonk_env_by_gpu(cap, gib, arch, mode):
-    want = {**SWEEP, **arch, **ALWAYS}
+    want = {**SWEEP, **V23_SWEEP, **arch, **ALWAYS}
     assert subset(gpu_plan(cap, gib, **mode).env, want) == want
 
 
@@ -870,6 +877,7 @@ def test_disk_stream_turns_the_single_sweep_off(cap, gib):
     env = gpu_plan(cap, gib, disk_stream=True).env
     want = {"CHONK_PP_SINGLE_SWEEP": "0", "CHONK_PP_SINGLE_SWEEP_GROUPED": "0", **OLDER_GPU, **ALWAYS}
     assert subset(env, want) == want
+    assert not V23_SWEEP.keys() & env.keys()
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -877,7 +885,7 @@ def test_disk_stream_turns_the_single_sweep_off(cap, gib):
 ])
 def test_other_families_and_vulkan_get_no_v21_prefill_env(kwargs):
     env = gpu_plan("12.0", 32, **kwargs).env
-    assert not {*SWEEP, *BLACKWELL, "CHONK_MULTI_SHAPE_GF_CACHE"} & env.keys()
+    assert not {*SWEEP, *V23_SWEEP, *BLACKWELL, "CHONK_MULTI_SHAPE_GF_CACHE"} & env.keys()
 
 
 def test_direct_build_launch_env_defaults_to_the_older_gpu_paths():

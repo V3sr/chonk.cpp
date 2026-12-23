@@ -291,6 +291,12 @@ def test_opt_in_flags_are_off_by_default_and_need_cuda(cascade):
         plan(cascade, backend="vulkan", hetero_moe=True)
 
 
+def test_sweep_opt_ins_stay_off_for_other_models(ornith):
+    p = plan(ornith, blackwell_fp4_prefill=True, full_tail_sweep=True)
+    assert not [k for k in p.env if "SM120A" in k or "FULL_TAIL" in k]
+    assert any("only works with NemoChonk" in n for n in p.notes)
+
+
 HETERO = {"CHONK_HETERO_MOE": "1", "LLAMA_CHONK_CPU_COLD_MISS": "1"}
 HETERO_VARS = {*HETERO, "CHONK_A03_AVX512_COLD", "LLAMA_CHONK_CPU_COLD_Q8_1"}
 

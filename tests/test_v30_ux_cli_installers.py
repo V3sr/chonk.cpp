@@ -520,7 +520,8 @@ def test_install_ps1_end_to_end(tmp_path, tampered):
 
 def test_changed_files_are_ascii():
     for rel in ("chonk_launch.py", "scripts/install.sh", "scripts/install.ps1", "scripts/run_chonk.sh", "docs/CLIENTS.md",
-                ".gitattributes", "tests/test_v30_ux_cli_installers.py", "tests/test_v23_residency_and_ux.py", "tests/test_release_kit.py"):
+                ".gitattributes", "tests/test_v30_ux_cli_installers.py", "tests/test_v23_residency_and_ux.py", "tests/test_release_kit.py",
+                "tests/test_v30_models_and_ux.py", "scripts/check_v30_seams.py", "scripts/analyze_glm54_trace.py"):
         data = (ROOT / rel).read_bytes()
         assert data.isascii(), f"{rel} has a non-ASCII character such as an en or em dash"
         if rel.endswith(".sh"):
