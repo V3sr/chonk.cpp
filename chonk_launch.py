@@ -84,7 +84,8 @@ KV_TYPE_BYTES: dict[str, float] = {
     "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32,
 }
 
-PREFETCH_ENV_VARS: tuple[str, ...] = ("LLAMA_CHONK_MOE_PREFETCH", "LLAMA_NEMOCHONK_MOE_PREFETCH")
+# Values of -ctkidx. "auto" is the engine default.
+KV_INDEX_TYPES: tuple[str, ...] = ("auto", *KV_TYPE_BYTES)
 
 # GpuInfo.compute_cap when a dry run overrides the VRAM size. "override" means that the probe failed.
 COMPUTE_CAP_NOT_PROBED = "not probed in dry run"
@@ -1292,11 +1293,11 @@ def estimate_context_mib(
     if arch == "nemochonk":
         index_bytes = ctx * KV_TYPE_BYTES["q8_0"] * index_width * len(attention)
     elif arch == "qwen4exp":
-        # Two rows per token, raw and pooled, in F16 unless -ctkidx says otherwise. --compact-qsa is not
-        # subtracted, because an older engine ignores it and allocates the full size.
+        # Two rows per token, raw and pooled. Without a -ctkidx type the engine follows -ctk, so F16 is an upper
+        # bound. --compact-qsa is not subtracted, because an older engine ignores it and allocates the full size.
         ratios = _per_layer(layout.get("attention.compress_ratios"), n_all)
         n_index = sum(1 for i in attention if ratios is None or ratios[i])
-        index_bytes = ctx * KV_TYPE_BYTES[cache_type_k_idx or "f16"] * 2 * index_width * n_index
+        index_bytes = ctx * KV_TYPE_BYTES.get(cache_type_k_idx or "auto", KV_TYPE_BYTES["f16"]) * 2 * index_width * n_index
 
     state_bytes = 0
     if n_recurrent:
@@ -1592,6 +1593,8 @@ def plan_opt_in_env(
     phase_pure_waves: bool = False,
     hetero_moe: bool = False,
     compact_qsa: bool = False,
+    cache_type_k_idx: str | None = None,
+    has_mmproj: bool = False,
 ) -> tuple[dict[str, str], list[str]]:
     """Env and notes for the v2.3 opt-in flags. A flag that cannot apply to this launch sets nothing."""
     requested = [name for name, on in (
@@ -1621,17 +1624,37 @@ def plan_opt_in_env(
         if slots == 1:
             notes.append("warning: --phase-pure-waves separates prefill and decode of different users, so it has no effect at -np 1")
     if hetero_moe:
-        env["CHONK_HETERO_MOE"] = "1"
         if profile.resident_vram:
             notes.append(
-                "warning: --hetero-moe runs experts on the CPU that are not in VRAM, so it has no effect while all "
-                "weights are resident. Add --force-cmoe to use the MoE cache."
+                "warning: --hetero-moe is inactive: all weights are resident in VRAM, so there are no cold misses to "
+                "run on the CPU. Add --force-cmoe to use the MoE cache."
+            )
+        else:
+            # The engine ignores CHONK_HETERO_MOE unless the CPU cold-miss path and one of its kernels are on.
+            env["CHONK_HETERO_MOE"] = "1"
+            env["LLAMA_CHONK_CPU_COLD_MISS"] = "1"
+            q8_1 = os.environ.get("LLAMA_CHONK_CPU_COLD_Q8_1") == "1"
+            avx512 = os.environ.get("CHONK_A03_AVX512_COLD")
+            if not q8_1 and not avx512:
+                env["CHONK_A03_AVX512_COLD"] = "1"
+            elif not q8_1 and avx512 != "1" and os.environ.get("LLAMA_CHONK_CPU_COLD_ALLOW_APPROX") != "1":
+                notes.append(
+                    f"warning: --hetero-moe: CHONK_A03_AVX512_COLD={avx512} from your environment keeps the CPU "
+                    "cold-miss path off, so the flag has no effect. Unset it."
+                )
+            notes.append(
+                "[chonk] --hetero-moe computes some cache misses on the CPU, so greedy output can differ from the "
+                "GPU-only path."
             )
     if compact_qsa:
         if not capabilities.qsa_index:
             notes.append("warning: --compact-qsa is only for the sparse attention index of Qwen4, so it stays off for this model")
         elif slots != 1:
             notes.append("warning: --compact-qsa needs -np 1, so it stays off")
+        elif has_mmproj:
+            notes.append("warning: --compact-qsa does not support image input, so it stays off with --mmproj")
+        elif cache_type_k_idx not in (None, "auto", "f16"):
+            notes.append(f"warning: --compact-qsa stores F16 keys, so it stays off with -ctkidx {cache_type_k_idx}")
         else:
             env["CHONK_QSA_COMPACT"] = "1"
     if any(key in env for key in ("CHONK_PHASE_PURE_WAVES", "CHONK_HETERO_MOE", "CHONK_QSA_COMPACT")):
@@ -1832,16 +1855,6 @@ def validate_launch_plan(plan: LaunchPlan) -> None:
         if flag in plan.cmd:
             raise LaunchConfigError(f"rejected CLI flag {flag!r} must stay OFF")
 
-    if plan.env.get("CHONK_GPU_SPARSE_DOWN") == "1":
-        prefetch = [k for k in PREFETCH_ENV_VARS if plan.env.get(k) == "1"]
-        if prefetch:
-            raise LaunchConfigError(
-                "--sparse-down gpu and both require MoE prefetch off, but this plan sets "
-                f"{' and '.join(f'{k}=1' for k in prefetch)}, so the engine would silently stay dense. "
-                "Use --sparse-down cpu, add --ludicrous (NON-EXACT, turns prefetch off), or start llama-server "
-                f"directly with {' and '.join(f'{k}=0' for k in PREFETCH_ENV_VARS)}."
-            )
-
     has_draft = _has_speculation(plan.cmd, plan.env)
     if "--spec-type" in plan.cmd:
         idx = plan.cmd.index("--spec-type")
@@ -1944,8 +1957,13 @@ def pick_low_ram_mode(
     return "disk-stream"
 
 
-def plan_sparse_down(mode: str, *, backend: str, activation: str) -> tuple[dict[str, str], list[str]]:
-    """Env and notes for --sparse-down. The kernels skip exact zeros, which only ReLU^2 experts produce."""
+def plan_sparse_down(
+    mode: str, *, backend: str, activation: str, resident: bool = False, planned_env: dict[str, str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Env and notes for --sparse-down. The kernels skip exact zeros, which only ReLU^2 experts produce.
+
+    ``planned_env`` holds what other flags already set, for example the cold-miss path of --hetero-moe.
+    """
     if mode not in SPARSE_DOWN_MODES:
         raise LaunchConfigError(f"unsupported --sparse-down '{mode}'; expected {'|'.join(SPARSE_DOWN_MODES)}")
     if mode == "off":
@@ -1957,6 +1975,12 @@ def plan_sparse_down(mode: str, *, backend: str, activation: str) -> tuple[dict[
             f"warning: --sparse-down {mode} ignored: this model uses gated {activation.upper()} experts (SwiGLU/GeGLU), "
             "which have no exact zeros to skip. It only helps ReLU^2 models such as NemoChonk."
         ]
+    if resident:
+        return {}, [
+            f"warning: --sparse-down {mode} ignored: it works in the MoE cache, which is off while all weights are "
+            "resident in VRAM. Add --force-cmoe to use the MoE cache."
+        ]
+    child_env = {**os.environ, **(planned_env or {})}
     env: dict[str, str] = {}
     notes: list[str] = []
     if activation == "unknown":
@@ -1966,13 +1990,13 @@ def plan_sparse_down(mode: str, *, backend: str, activation: str) -> tuple[dict[
         )
     if mode in ("cpu", "both"):
         env["CHONK_CPU_SPARSE_DOWN"] = "1"
-        missing = [k for k in ("LLAMA_CHONK_CPU_COLD_MISS", "CHONK_A03_AVX512_COLD") if os.environ.get(k) != "1"]
+        missing = [k for k in ("LLAMA_CHONK_CPU_COLD_MISS", "CHONK_A03_AVX512_COLD") if child_env.get(k) != "1"]
         if missing:
             notes.append(
                 f"warning: --sparse-down {mode}: the CPU kernel runs in the AVX-512 cold-miss path, which is off. "
                 f"Set {' and '.join(f'{k}=1' for k in missing)}, or the engine stays on the dense path."
             )
-        if os.environ.get("LLAMA_CHONK_CPU_COLD_Q8_1") == "1":
+        if child_env.get("LLAMA_CHONK_CPU_COLD_Q8_1") == "1":
             notes.append(
                 f"warning: --sparse-down {mode}: LLAMA_CHONK_CPU_COLD_Q8_1=1 turns off the FP32 cold path that the CPU "
                 "kernel needs, so the engine stays dense. Unset it."
@@ -1980,7 +2004,10 @@ def plan_sparse_down(mode: str, *, backend: str, activation: str) -> tuple[dict[
         notes.append("[chonk] --sparse-down cpu needs MXFP4 experts; with other quants the engine stays dense.")
     if mode in ("gpu", "both"):
         env["CHONK_GPU_SPARSE_DOWN"] = "1"
-        notes.append("[chonk] --sparse-down gpu needs an engine build that reads CHONK_GPU_SPARSE_DOWN; others ignore it.")
+        notes.append(
+            "[chonk] --sparse-down gpu works with MoE prefetch from the v2.3 engine on. A v2.2 engine stays dense while "
+            "prefetch is on, older ones ignore the flag. The server log says whether it is active."
+        )
     return env, notes
 
 
@@ -2072,9 +2099,9 @@ def create_launch_plan(
         spec_type = normalize_spec_type(spec_type)
         if draft is None:
             raise LaunchConfigError("--spec-type requires --draft")
-    if cache_type_k_idx is not None and cache_type_k_idx not in KV_TYPE_BYTES:
+    if cache_type_k_idx is not None and cache_type_k_idx not in KV_INDEX_TYPES:
         raise LaunchConfigError(
-            f"unsupported --cache-type-k-idx '{cache_type_k_idx}'; expected {'|'.join(KV_TYPE_BYTES)}")
+            f"unsupported --cache-type-k-idx '{cache_type_k_idx}'; expected {'|'.join(KV_INDEX_TYPES)}")
     # nvidia-smi ignores CUDA_VISIBLE_DEVICES. Size for logical device 0
     # while preserving the complete mask and its order for the server.
     mask = os.environ.get("CUDA_VISIBLE_DEVICES", "0") if gpu_index is None else str(gpu_index)
@@ -2224,10 +2251,11 @@ def create_launch_plan(
         spec_type=spec_type,
         capabilities=capabilities,
     )
-    sparse_env, sparse_notes = plan_sparse_down(
-        sparse_down, backend=eff_backend, activation=detect_ffn_activation(eff_family, variant, identity))
-    env.update(sparse_env)
-    notes.extend(sparse_notes)
+    if experimental_prefetch and profile.resident_vram:
+        notes.append(
+            "warning: --experimental-prefetch has no effect while all weights are resident in VRAM. "
+            "Add --force-cmoe to use the MoE cache."
+        )
     cmd = build_server_cmd(
         bin_dir=bin_dir,
         model=model,
@@ -2262,9 +2290,25 @@ def create_launch_plan(
         phase_pure_waves=phase_pure_waves,
         hetero_moe=hetero_moe,
         compact_qsa=compact_qsa,
+        cache_type_k_idx=cache_type_k_idx,
+        has_mmproj=mmproj is not None,
     )
+    sparse_env, sparse_notes = plan_sparse_down(
+        sparse_down, backend=eff_backend, activation=detect_ffn_activation(eff_family, variant, identity),
+        resident=profile.resident_vram, planned_env=opt_in_env)
+    env.update(sparse_env)
+    notes.extend(sparse_notes)
     env.update(opt_in_env)
     notes.extend(opt_in_notes)
+    cpu_share = os.environ.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
+    if (
+        "CHONK_HETERO_MOE" in opt_in_env and cpu_share not in (None, "", "0", "0.0", "0.00")
+        # Both of these make the share 0 for the server.
+        and "--moe-cache-cpu-share" not in cmd and not _has_speculation(cmd, dict(os.environ))
+    ):
+        notes.append(
+            f"warning: --hetero-moe has no effect with LLAMA_ARG_MOE_CACHE_CPU_SHARE={cpu_share} from your environment. Unset it."
+        )
     if cache_type_k_idx is not None:
         notes.append("[chonk] -ctkidx needs a v2.3 engine. Older ones stop with an unknown argument error.")
     slots = profile.default_n_parallel
@@ -2765,12 +2809,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    f"else the family default. One of: {', '.join(SPEC_TYPES)}")
     p.add_argument("--suffix-anchor", action="store_true",
                    help="Opt in to longer MTP drafts from repeated text (Ornith only, needs -np 1 and --temp 0). Default: off")
-    p.add_argument("-ctkidx", "--cache-type-k-idx", choices=tuple(KV_TYPE_BYTES), default=None,
+    p.add_argument("-ctkidx", "--cache-type-k-idx", choices=KV_INDEX_TYPES, default=None,
                    help="KV type of the sparse attention index, passed to llama-server. Needs a v2.3 engine. Default: engine default")
     p.add_argument("--phase-pure-waves", action="store_true",
                    help="Opt in to separate prefill and decode batches for multiple users. Needs a v2.3 engine. Default: off")
     p.add_argument("--hetero-moe", action="store_true",
-                   help="Opt in to running experts on the CPU when they are not in the VRAM cache. Needs a v2.3 engine. Default: off")
+                   help="Opt in to running some experts on the CPU when they are not in the VRAM cache. Turns on the CPU cold-miss "
+                   "path, so output is not guaranteed bit-exact. Needs a v2.3 engine. Default: off")
     p.add_argument("--compact-qsa", action="store_true",
                    help="Opt in to a smaller sparse attention index (Qwen4 only, needs -np 1). Needs a v2.3 engine. Default: off")
     p.add_argument("--spec-depth", type=int, default=None,
@@ -2833,7 +2878,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--sparse-down", choices=SPARSE_DOWN_MODES, default="off",
         help=(
             "Opt in to skipping exact zeros in ffn_down of ReLU^2 experts (NemoChonk). Same output. "
-            "gpu and both need MoE prefetch off, which NemoChonk turns on by default. Default: off"
+            "gpu and both need a v2.3 engine to work with MoE prefetch, which NemoChonk turns on by default. Default: off"
         ),
     )
     p.add_argument("--jinja", action="store_true", help="Pass --jinja chat template flag")

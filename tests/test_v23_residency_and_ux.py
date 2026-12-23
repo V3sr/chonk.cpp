@@ -92,7 +92,11 @@ def ornith(pack):
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    for key in (
+        "CUDA_VISIBLE_DEVICES", "LLAMA_CHONK_CPU_COLD_MISS", "CHONK_A03_AVX512_COLD", "LLAMA_CHONK_CPU_COLD_Q8_1",
+        "LLAMA_CHONK_CPU_COLD_ALLOW_APPROX", "LLAMA_ARG_MOE_CACHE_CPU_SHARE",
+    ):
+        monkeypatch.delenv(key, raising=False)
 
 
 def plan(model, tier="24", os_name="linux", **kw):
@@ -279,12 +283,90 @@ def test_opt_in_flags_are_off_by_default_and_need_cuda(cascade):
     names = {"CHONK_PHASE_PURE_WAVES", "CHONK_HETERO_MOE", "CHONK_QSA_COMPACT"}
     default = plan(cascade)
     assert not names & set(default.env) and "-ctkidx" not in default.cmd
-    p = plan(cascade, n_parallel=4, phase_pure_waves=True, hetero_moe=True, cache_type_k_idx="q8_0")
+    p = plan(cascade, n_parallel=4, phase_pure_waves=True, hetero_moe=True, cache_type_k_idx="q8_0", force_cmoe=True)
     assert p.env["CHONK_PHASE_PURE_WAVES"] == p.env["CHONK_HETERO_MOE"] == "1"
     assert value(p, "-ctkidx") == "q8_0"
     assert names <= set(cl.PERF_ENV_VARS)  # inherited values cannot turn them on
     with pytest.raises(cl.LaunchConfigError, match="--hetero-moe needs --backend cuda"):
         plan(cascade, backend="vulkan", hetero_moe=True)
+
+
+HETERO = {"CHONK_HETERO_MOE": "1", "LLAMA_CHONK_CPU_COLD_MISS": "1"}
+HETERO_VARS = {*HETERO, "CHONK_A03_AVX512_COLD", "LLAMA_CHONK_CPU_COLD_Q8_1"}
+
+
+@pytest.mark.parametrize(("user", "emitted", "inactive"), [
+    ({}, {**HETERO, "CHONK_A03_AVX512_COLD": "1"}, False),
+    ({"LLAMA_CHONK_CPU_COLD_MISS": "0"}, {**HETERO, "CHONK_A03_AVX512_COLD": "1"}, False),
+    ({"LLAMA_CHONK_CPU_COLD_Q8_1": "0"}, {**HETERO, "CHONK_A03_AVX512_COLD": "1"}, False),
+    # The user already chose a kernel, so the launcher does not add one.
+    ({"LLAMA_CHONK_CPU_COLD_Q8_1": "1"}, HETERO, False),
+    ({"CHONK_A03_AVX512_COLD": "1"}, HETERO, False),
+    ({"CHONK_A03_AVX512_COLD": "0", "LLAMA_CHONK_CPU_COLD_Q8_1": "1"}, HETERO, False),
+    ({"CHONK_A03_AVX512_COLD": "0", "LLAMA_CHONK_CPU_COLD_ALLOW_APPROX": "1"}, HETERO, False),
+    ({"CHONK_A03_AVX512_COLD": "0"}, HETERO, True),
+])
+def test_hetero_moe_turns_on_the_cold_miss_path(ornith, monkeypatch, user, emitted, inactive):
+    for key, val in user.items():
+        monkeypatch.setenv(key, val)
+    p = plan(ornith, hetero_moe=True)
+    assert not p.profile.resident_vram
+    assert {k: v for k, v in p.env.items() if k in HETERO_VARS} == emitted
+    assert any("greedy output can differ" in n for n in p.notes)
+    assert any("Unset it" in n for n in p.notes if n.startswith("warning")) is inactive
+
+    # The engine turns HeteroMoE on only with a cold-miss request and one of the three kernels.
+    child = cl._child_env(p)
+    kernels = ("CHONK_A03_AVX512_COLD", "LLAMA_CHONK_CPU_COLD_Q8_1", "LLAMA_CHONK_CPU_COLD_ALLOW_APPROX")
+    assert child["CHONK_HETERO_MOE"] == child["LLAMA_CHONK_CPU_COLD_MISS"] == "1"
+    assert any(child.get(k) == "1" for k in kernels) is not inactive
+
+
+def test_hetero_moe_is_inactive_on_a_resident_plan(cascade, ornith):
+    p = plan(cascade, hetero_moe=True)
+    assert p.profile.resident_vram and not HETERO_VARS & set(p.env)
+    assert any(n.startswith("warning: --hetero-moe is inactive") and "--force-cmoe" in n for n in p.notes)
+    cached = plan(cascade, hetero_moe=True, force_cmoe=True)
+    assert HETERO.items() <= cached.env.items() and not any("is inactive" in n for n in cached.notes)
+    assert not HETERO_VARS & set(plan(ornith).env)  # off by default
+
+
+def test_hetero_moe_warns_about_a_cpu_share(ornith, tmp_path, monkeypatch):
+    warned = lambda **kw: any("CPU_SHARE=0.25" in n for n in plan(ornith, hetero_moe=True, **kw).notes)  # noqa: E731
+    assert not warned()
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_CPU_SHARE", "0.25")
+    assert warned()
+    # The launcher already makes the share 0 for these launches.
+    assert not warned(cache_mib=4096)
+    assert not warned(draft=write_gguf(tmp_path / "mtp.gguf", "qwen35moe"))
+
+
+def test_hetero_moe_gives_sparse_down_cpu_its_cold_path(tmp_path):
+    model = write_gguf(tmp_path / "n.gguf", "nemochonk")
+    needs_path = lambda **kw: any("cold-miss path, which is off" in n for n in plan(model, sparse_down="cpu", **kw).notes)  # noqa: E731
+    assert needs_path() and not needs_path(hetero_moe=True)
+
+
+def test_cache_only_options_say_so_on_a_resident_plan(cascade):
+    p = plan(cascade, sparse_down="both", experimental_prefetch=True)
+    assert p.profile.resident_vram and not [k for k in p.env if k.endswith("_SPARSE_DOWN")]
+    for flag in ("--sparse-down both ignored", "--experimental-prefetch has no effect"):
+        assert any(n.startswith("warning") and flag in n for n in p.notes)
+    cached = plan(cascade, sparse_down="both", experimental_prefetch=True, force_cmoe=True)
+    assert len([k for k in cached.env if k.endswith("_SPARSE_DOWN")]) == 2
+    assert not any("resident in VRAM" in n for n in cached.notes)
+
+
+def test_compact_qsa_stays_off_where_the_engine_drops_it(tmp_path):
+    qwen = write_gguf(tmp_path / "Qwen4-35B-A3B.gguf", "qwen4exp")
+    mmproj = write_gguf(tmp_path / "mmproj.gguf", "clip")
+    for kw in ({"cache_type_k_idx": "auto"}, {"cache_type_k_idx": "f16"}):
+        p = plan(qwen, compact_qsa=True, **kw)
+        assert p.env["CHONK_QSA_COMPACT"] == "1" and value(p, "-ctkidx") == kw["cache_type_k_idx"]
+    for kw, reason in (({"cache_type_k_idx": "q8_0"}, "-ctkidx q8_0"), ({"mmproj": mmproj}, "--mmproj")):
+        p = plan(qwen, compact_qsa=True, **kw)
+        assert "CHONK_QSA_COMPACT" not in p.env
+        assert any(n.startswith("warning: --compact-qsa") and reason in n for n in p.notes)
 
 
 def test_command_line_reaches_every_new_option(ornith, tmp_path, capsys):

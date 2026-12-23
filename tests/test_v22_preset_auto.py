@@ -1,6 +1,5 @@
 """Contract tests for the v2.2 launcher options: --preset, opt-in flags and client settings."""
 
-from dataclasses import replace
 import itertools
 import json
 from pathlib import Path
@@ -345,43 +344,28 @@ def test_moe_cache_bias_needs_cache(kw):
     ("both", {"CHONK_CPU_SPARSE_DOWN", "CHONK_GPU_SPARSE_DOWN"}),
 ])
 def test_sparse_down_relu2(mode, keys):
-    # The GPU path needs prefetch off, and --ludicrous is the flag that turns it off.
-    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down=mode, ludicrous=mode in ("gpu", "both"))
+    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down=mode)
     assert {k for k in p.env if k.endswith("_SPARSE_DOWN")} == keys
     assert any("cold-miss path, which is off" in n for n in p.notes) is (mode in ("cpu", "both"))
 
 
 @pytest.mark.parametrize("tier", TIERS)
-def test_gpu_sparse_down_never_planned_with_prefetch(tier):
-    planned = rejected = 0
+def test_gpu_sparse_down_keeps_the_prefetch_default(tier):
+    # v2.2 engines needed prefetch off for the GPU mode. v2.3 engines do not, so the flag must not change prefetch.
     for preset, mode, draft, ludicrous in itertools.product(
             (None, "auto"), cl.SPARSE_DOWN_MODES, (None, Path("mtp.gguf")), (False, True)):
         kw = dict(vram_tier=tier, preset=preset, sparse_down=mode, draft=draft, ludicrous=ludicrous)
-        try:
-            env = plan("NemoChonk-95B.gguf", **kw).env
-        except cl.LaunchConfigError as exc:
-            assert mode in ("gpu", "both") and not ludicrous
-            assert "prefetch off" in str(exc) and "--sparse-down cpu" in str(exc)
-            rejected += 1
-            continue
-        if env.get("CHONK_GPU_SPARSE_DOWN") == "1":
-            planned += 1
-            assert (env["LLAMA_CHONK_MOE_PREFETCH"], env["LLAMA_NEMOCHONK_MOE_PREFETCH"]) == ("0", "0")
-    assert (planned, rejected) == (8, 8)
-
-
-@pytest.mark.parametrize("key", ("LLAMA_CHONK_MOE_PREFETCH", "LLAMA_NEMOCHONK_MOE_PREFETCH"))
-def test_gpu_sparse_down_rejects_either_prefetch_variable(key):
-    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down="gpu", ludicrous=True)
-    with pytest.raises(cl.LaunchConfigError, match=f"{key}=1"):
-        cl.validate_launch_plan(replace(p, env={**p.env, key: "1"}))
+        env = plan("NemoChonk-95B.gguf", **kw).env
+        assert (env.get("CHONK_GPU_SPARSE_DOWN") == "1") is (mode in ("gpu", "both"))
+        prefetch = "0" if ludicrous else "1"
+        assert (env["LLAMA_CHONK_MOE_PREFETCH"], env["LLAMA_NEMOCHONK_MOE_PREFETCH"]) == (prefetch, prefetch)
 
 
 @pytest.mark.parametrize("mode", ("cpu", "both"))
 def test_cpu_sparse_down_warns_about_q8_1(monkeypatch, mode):
     for key in ("LLAMA_CHONK_CPU_COLD_MISS", "CHONK_A03_AVX512_COLD", "LLAMA_CHONK_CPU_COLD_Q8_1"):
         monkeypatch.setenv(key, "1")
-    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down=mode, ludicrous=mode == "both")
+    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down=mode)
     assert ["LLAMA_CHONK_CPU_COLD_Q8_1=1" in n for n in p.notes if n.startswith("warning")] == [True]
 
 
