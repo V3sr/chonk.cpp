@@ -8,12 +8,11 @@ chonk_launch.py text eol=lf
 scripts/install.ps1 text eol=lf
 docs/CLIENTS.md text eol=lf
 
-# Notebook, figure and trace generators, and release verification.
-release_bundle/*.ipynb linguist-documentation
-scripts/generate_v2_cards.py linguist-documentation
-scripts/render_realtime_trace_video.py linguist-documentation
-scripts/verify_windows_bundle_dlls.py linguist-documentation
-scripts/verify_linux_bundle_isa.py linguist-documentation
+# Notebook, figure, trace, example, and release helper scripts.
+release_bundle/** linguist-documentation
+scripts/*.py linguist-documentation
+examples/** linguist-documentation
+docs/** linguist-documentation
 
 # Exclude the separate integration suite from language statistics.
 tests/** linguist-detectable=false
