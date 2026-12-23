@@ -54,17 +54,22 @@ Options:
   --vram-gib GIB            Override VRAM in GiB
   --vram-tier TIER          auto|8GB|10GB|12GB|16GB|24GB|32GB|48GB|96GB (default: auto)
   --preset NAME             auto|speed|quality|low-ram|long-ctx: tune for the detected model and GPU (default: off)
-  -np, --n-parallel N       Concurrent slots (1..8)
+  -np, --n-parallel N       Concurrent slots (1..64)
   --host HOST               Bind host (default: 127.0.0.1)
   --port PORT               Listen port (default: 8080)
   -t, --threads N           CPU threads (default: physical cores)
-  --dry-run                 Print reproducible command/env without running GPU binaries
-  --print-cmd               Print reproducible command/env without executing
+  --dry-run                 Print command/env without looking at the GPU (assumes 24 GB unless --vram-gib is set)
+  --print-cmd               Print command/env for the local GPU without starting the server
   --json                    Emit JSON launch plan
   --print-client-config C   Print settings for openwebui|cline|claude-code|openai and exit
   -h, --help                Show help
 EOF
 }
+
+PY_BIN="${PYTHON_BIN:-python3}"
+if ! command -v "${PY_BIN}" >/dev/null 2>&1; then
+  PY_BIN="python"
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -83,6 +88,8 @@ while [[ $# -gt 0 ]]; do
     --print-cmd) PRINT_CMD=1; shift ;;
     --json) JSON_OUT=1; shift ;;
     -h|--help) usage; exit 0 ;;
+    # The launcher explains how to download the model, and exits with 2.
+    -hf*|--hf*) exec "${PY_BIN}" -B "${LAUNCHER}" "$@" ;;
     *) EXTRA_ARGS+=("$1"); shift ;;
   esac
 done
@@ -90,11 +97,6 @@ done
 if [[ -z "${MODEL_PATH}" ]]; then
   echo "error: --model PATH (or CHONK_MODEL) is required" >&2
   exit 2
-fi
-
-PY_BIN="${PYTHON_BIN:-python3}"
-if ! command -v "${PY_BIN}" >/dev/null 2>&1; then
-  PY_BIN="python"
 fi
 
 ARGS=(

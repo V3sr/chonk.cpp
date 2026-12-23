@@ -361,9 +361,9 @@ def test_multiuser_np_8_16_32_profiles(np_val: int) -> None:
     assert ctx_val >= np_val * 512
 
 
-@pytest.mark.parametrize("bad_np", [0, -1, 33, 64])
+@pytest.mark.parametrize("bad_np", [0, -1, 65, 128])
 def test_multiuser_rejects_out_of_range_np(bad_np: int) -> None:
-    with pytest.raises(cl.LaunchConfigError, match="1..32"):
+    with pytest.raises(cl.LaunchConfigError, match="1..64"):
         cl.create_launch_plan(
             bin_dir=Path("/opt/chonk/bin"), model=Path("/m/NemoChonk.gguf"),
             os_override="linux", vram_gib=24, n_parallel=bad_np, threads=12,

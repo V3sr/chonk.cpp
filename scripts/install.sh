@@ -121,7 +121,6 @@ EFF_BACKEND="${BACKEND}"
 detect_hardware() {
   if [[ "${EFF_BACKEND}" == "vulkan" ]]; then
     GPU_NAME="Vulkan GPU"
-    [[ -z "${GPU_VRAM_GIB}" ]] && GPU_VRAM_GIB="12.0"
     return 0
   fi
 
@@ -130,7 +129,6 @@ detect_hardware() {
       EFF_BACKEND="cuda"
     fi
     GPU_NAME="DryRun-GPU (${EFF_BACKEND})"
-    [[ -z "${GPU_VRAM_GIB}" ]] && GPU_VRAM_GIB="24.0"
     return 0
   fi
 
@@ -152,14 +150,14 @@ detect_hardware() {
 
   if [[ "${EFF_BACKEND}" == "cuda" ]]; then
     GPU_NAME="NVIDIA CUDA (forced)"
-    [[ -z "${GPU_VRAM_GIB}" ]] && GPU_VRAM_GIB="24.0"
+    echo "warning: nvidia-smi is missing or found no GPU, so the CUDA build is installed without checking your GPU." >&2
+    echo "warning: chonk needs nvidia-smi to size a launch. Fix the NVIDIA driver, or pass --vram-gib to chonk." >&2
     return 0
   fi
 
   if command -v vulkaninfo >/dev/null 2>&1 || ls /dev/dri/renderD* >/dev/null 2>&1; then
     EFF_BACKEND="vulkan"
     GPU_NAME="AMD/Intel Vulkan GPU"
-    [[ -z "${GPU_VRAM_GIB}" ]] && GPU_VRAM_GIB="12.0"
     return 0
   fi
 
@@ -181,12 +179,12 @@ SHIM_PATH="${BIN_LINK_DIR}/chonk"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "[dry-run] repo=${REPO} version=${VERSION}"
-  echo "[dry-run] backend=${EFF_BACKEND} gpu='${GPU_NAME}' vram_gib=${GPU_VRAM_GIB}"
+  echo "[dry-run] backend=${EFF_BACKEND} gpu='${GPU_NAME}' vram_gib=${GPU_VRAM_GIB:-unknown}"
   echo "[dry-run] sha256sums_url=${SUMS_URL}"
   echo "[dry-run] asset_pattern=chonk-*-${TARGET_SUFFIX}"
   echo "[dry-run] install_dir=${INSTALL_DIR}"
   echo "[dry-run] shim_path=${SHIM_PATH}"
-  echo "chonk --model /path/to/NemoChonk-Nano-95B-Q8_0-MXFP4.gguf"
+  echo "chonk --model /path/to/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"
   exit 0
 fi
 
@@ -330,7 +328,7 @@ fi
 rm -rf -- "${BACKUP_DIR}"
 
 echo ""
-echo "Installed chonk.cpp (${EFF_BACKEND}, GPU: ${GPU_NAME}, ${GPU_VRAM_GIB} GiB) to ${INSTALL_DIR}"
+echo "Installed chonk.cpp (${EFF_BACKEND}, GPU: ${GPU_NAME}, ${GPU_VRAM_GIB:-unknown} GiB) to ${INSTALL_DIR}"
 echo "CLI shim installed at ${SHIM_PATH}"
 if [[ ":${PATH}:" != *":${BIN_LINK_DIR}:"* ]]; then
   echo "Add ${BIN_LINK_DIR} to PATH if needed:"
@@ -338,4 +336,4 @@ if [[ ":${PATH}:" != *":${BIN_LINK_DIR}:"* ]]; then
 fi
 echo ""
 echo "Run with 1 line:"
-echo "chonk --model /path/to/NemoChonk-Nano-95B-Q8_0-MXFP4.gguf"
+echo "chonk --model /path/to/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"

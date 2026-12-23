@@ -7,7 +7,10 @@ Windows WDDM), GPU VRAM (`nvidia-smi` or `--vram-gib`), and MoE model family
 (`nemochonk`, `qwen4-moe`, `deepseek-moe`, `mixtral`, `generic`).
 
 `--preset auto` adds per-model tuning on top (see `MODEL_VARIANTS`). Without `--preset`
-the launch plan is the same as in v2.1.
+the launch plan keeps the v2.1 settings of its tier.
+
+A readable GGUF header also feeds `plan_residency`: when weights, KV, state, draft and compute
+buffers all fit in VRAM, the plan drops the MoE cache and keeps every expert on the GPU.
 
 All rejected/drifting knobs (`--suffix-cache`, `v2_d1/d2/d3/e1/k1/k2`,
 `LLAMA_MMVQ_MXFP4_REUSE=1`, `--moe-cache-cpu-share > 0` during drafting) are
@@ -59,6 +62,27 @@ CLIENTS: tuple[str, ...] = ("openwebui", "cline", "claude-code", "openai")
 MOE_CACHE_BIAS_MAX = 0.10
 # CHONK_COLD_POLICY=balanced sets the bias to 0 when the MoE cache on a GPU is smaller than this.
 BALANCED_BIAS_MIN_CACHE_MIB = 12 * 1024
+
+# LLAMA_MAX_SEQ in the engine is 256. 64 slots is the most that chonk.cpp plans for.
+MAX_PARALLEL = 64
+
+# A resident plan must leave this much VRAM free after every estimate below.
+RESIDENT_MIN_SPARE_MIB = 512
+# Compute buffers grow with -ub, so these smaller sizes are tried before the plan gives up on residency.
+RESIDENT_UBATCH_LADDER: tuple[int, ...] = (4096, 2048, 1024)
+
+# Values for --spec-type, as the engine names them (common/speculative.cpp).
+SPEC_TYPES: tuple[str, ...] = (
+    "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dspark", "draft-dflash2", "draft-lilicorr",
+    "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache",
+)
+NEMOCHONK_WIDE_SPEC = "ngram-mod,draft-mtp"
+
+# Bytes per element of the KV cache types that llama.cpp accepts.
+KV_TYPE_BYTES: dict[str, float] = {
+    "f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32,
+    "q4_1": 20 / 32, "q4_0": 18 / 32, "iq4_nl": 18 / 32,
+}
 
 PREFETCH_ENV_VARS: tuple[str, ...] = ("LLAMA_CHONK_MOE_PREFETCH", "LLAMA_NEMOCHONK_MOE_PREFETCH")
 
@@ -126,6 +150,10 @@ PERF_ENV_VARS = (
     "CHONK_CPU_SPARSE_DOWN",
     "CHONK_GPU_SPARSE_DOWN",
     "LLAMA_ARG_MOE_CACHE_BIAS",
+    # Owned by --phase-pure-waves, --hetero-moe and --compact-qsa.
+    "CHONK_PHASE_PURE_WAVES",
+    "CHONK_HETERO_MOE",
+    "CHONK_QSA_COMPACT",
 )
 
 REJECTED_CLI_FLAGS: tuple[str, ...] = (
@@ -171,6 +199,26 @@ class TierProfile:
 
 
 @dataclass(frozen=True)
+class ResidencyPlan:
+    """VRAM budget of one launch, in MiB, and whether every weight fits on the GPU.
+
+    File sizes and context state come from the GGUF headers. compute_mib is an estimate per
+    architecture and -ub until a receipt replaces it.
+    """
+
+    resident: bool
+    file_mib: int  # target weights on the GPU plus an offloaded --mmproj, without host lookup tables
+    kv_mib: int
+    index_mib: int  # sparse attention index of NemoChonk and Qwen4
+    recurrent_mib: int
+    draft_mib: int  # draft weights, KV and buffers
+    compute_mib: int
+    spare_mib: int  # usable VRAM minus everything above; negative when it does not fit
+    reason: str
+    ubatch: int = 0  # the -ub that this budget assumes
+
+
+@dataclass(frozen=True)
 class LaunchPlan:
     os_name: str
     backend: str
@@ -183,6 +231,7 @@ class LaunchPlan:
     preset: str | None = None
     model_variant: str | None = None
     notes: tuple[str, ...] = ()
+    residency: ResidencyPlan | None = None
 
 
 def detect_os(override: str = "auto") -> str:
@@ -647,6 +696,25 @@ class _GgufHeader:
             raise ValueError("unreasonable GGUF string length")
         self.skip_bytes(slen)
 
+    def skip_str_array(self, count: int) -> None:
+        """Skip vocabulary-sized string arrays in large reads instead of one read per string."""
+        if count > 1_000_000:
+            raise ValueError("unreasonable GGUF array")
+        base, pos, buf = self.fh.tell(), 0, b""
+        for _ in range(count):
+            if pos + 8 > len(buf):
+                base += pos
+                self.fh.seek(base)
+                pos, buf = 0, self.fh.read(1024 * 1024)
+                if len(buf) < 8:
+                    raise EOFError("GGUF header is truncated")
+            (slen,) = struct.unpack_from("<Q", buf, pos)
+            if slen > 16 * 1024 * 1024:
+                raise ValueError("unreasonable GGUF string length")
+            pos += 8 + slen
+        self.fh.seek(base)
+        self.skip_bytes(pos)
+
     def skip_val(self, vtype: int) -> None:
         if vtype in _GGUF_SCALAR_SIZES:
             self.skip_bytes(_GGUF_SCALAR_SIZES[vtype])
@@ -656,6 +724,9 @@ class _GgufHeader:
             elem_type, count = self.unpack("<IQ")
             if elem_type in _GGUF_SCALAR_SIZES:
                 self.skip_bytes(_GGUF_SCALAR_SIZES[elem_type] * count)
+                return
+            if elem_type == 8:
+                self.skip_str_array(count)
                 return
             if count > 1_000_000:
                 raise ValueError("unreasonable GGUF array")
@@ -688,9 +759,31 @@ def read_gguf_architecture(model_path: str | Path) -> str | None:
 _EXPERT_TENSOR_RE = re.compile(r"\.ffn_(up|down|gate|gate_up)_(ch|)exps")
 
 
-def read_gguf_expert_bytes(model_path: str | Path) -> int | None:
-    """Sum the file bytes of the MoE expert tensors, or None if the header is unreadable or has no experts."""
+_GGUF_SCALAR_FORMATS = {
+    0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d",
+}
+# Per-layer arrays are short. Longer ones are vocabulary data that no plan needs.
+_GGUF_MAX_KEPT_ARRAY = 4096
+
+
+@dataclass(frozen=True)
+class GgufLayout:
+    """Metadata and tensor sizes of one GGUF file."""
+
+    architecture: str
+    kv: dict[str, Any]
+    tensors: tuple[tuple[str, int], ...]  # (name, bytes); empty when the file holds no usable tensor data
+
+    def get(self, key: str) -> Any:
+        """Value of an architecture key such as "block_count", or None."""
+        return self.kv.get(f"{self.architecture}.{key}")
+
+
+def read_gguf_layout(model_path: str | Path) -> GgufLayout | None:
+    """Read all scalars, short arrays and tensor sizes from a local GGUF, or None if the header is unreadable."""
     p = Path(model_path)
+    kv: dict[str, Any] = {}
+    offsets: list[tuple[int, str]] = []
     try:
         if not p.is_file():
             return None
@@ -699,15 +792,30 @@ def read_gguf_expert_bytes(model_path: str | Path) -> int | None:
             header = _GgufHeader(fh, file_size)
             if header.n_tensors > 1_000_000:
                 return None
-            alignment = 32
             for _ in range(header.n_kv):
                 key = header.read_str()
                 (vtype,) = header.unpack("<I")
-                if key == "general.alignment" and vtype == 4:
-                    (alignment,) = header.unpack("<I")
+                if vtype in _GGUF_SCALAR_FORMATS:
+                    (kv[key],) = header.unpack(_GGUF_SCALAR_FORMATS[vtype])
+                elif vtype == 8:
+                    # Chat templates can be longer than read_str allows.
+                    if key.startswith("general."):
+                        kv[key] = header.read_str()
+                    else:
+                        header.skip_str()
+                elif vtype == 9:
+                    elem_type, count = header.unpack("<IQ")
+                    fmt = _GGUF_SCALAR_FORMATS.get(elem_type)
+                    if fmt is not None and count <= _GGUF_MAX_KEPT_ARRAY:
+                        kv[key] = header.unpack(f"<{count}{fmt[1]}")
+                    elif fmt is not None:
+                        header.skip_bytes(_GGUF_SCALAR_SIZES[elem_type] * count)
+                    elif elem_type == 8:
+                        header.skip_str_array(count)
+                    else:
+                        return None  # arrays of arrays do not occur in GGUF models
                 else:
                     header.skip_val(vtype)
-            tensors: list[tuple[int, bool]] = []
             for _ in range(header.n_tensors):
                 name = header.read_str()
                 (n_dims,) = header.unpack("<I")
@@ -715,17 +823,30 @@ def read_gguf_expert_bytes(model_path: str | Path) -> int | None:
                     return None
                 header.skip_bytes(8 * n_dims + 4)  # dimensions and ggml type
                 (offset,) = header.unpack("<Q")
-                tensors.append((offset, _EXPERT_TENSOR_RE.search(name) is not None))
+                offsets.append((offset, name))
+            alignment = kv.get("general.alignment") or 32
             data_size = file_size - (fh.tell() + alignment - 1) // alignment * alignment
     except Exception:  # noqa: BLE001
         return None
 
     # A tensor ends where the next one starts, so no table of ggml type sizes is needed.
-    tensors.sort()
-    ends = [offset for offset, _ in tensors[1:]] + [data_size]
-    if not tensors or tensors[-1][0] > data_size:
+    offsets.sort()
+    ends = [offset for offset, _ in offsets[1:]] + [data_size]
+    if offsets and offsets[-1][0] > data_size:
+        offsets = []
+    return GgufLayout(
+        architecture=str(kv.get("general.architecture") or "").strip().lower(),
+        kv=kv,
+        tensors=tuple((name, end - offset) for (offset, name), end in zip(offsets, ends)),
+    )
+
+
+def read_gguf_expert_bytes(model_path: str | Path) -> int | None:
+    """Sum the file bytes of the MoE expert tensors, or None if the header is unreadable or has no experts."""
+    layout = read_gguf_layout(model_path)
+    if layout is None:
         return None
-    return sum(end - offset for (offset, is_expert), end in zip(tensors, ends) if is_expert) or None
+    return sum(size for name, size in layout.tensors if _EXPERT_TENSOR_RE.search(name)) or None
 
 
 def detect_model_family(model_path: str | Path, override: str = "auto") -> str:
@@ -789,6 +910,30 @@ _VARIANTS_BY_NAME = {v.name: v for v in MODEL_VARIANTS}
 
 # Activation for models that are no known variant. "generic" stays unknown.
 _FAMILY_ACTIVATION = {"nemochonk": "relu2", "qwen4-moe": "silu", "deepseek-moe": "silu", "mixtral": "silu"}
+
+
+@dataclass(frozen=True)
+class FamilyCapabilities:
+    """Settings that are only safe for some models. Every field is an allowlist and defaults to off."""
+
+    name: str
+    wide_mxfp4: bool = False  # LLAMA_CHONK_WIDE_MXFP4
+    suffix_anchor: bool = False  # --suffix-anchor
+    qsa_index: bool = False  # pooled sparse attention index, for --compact-qsa
+
+
+_CAPABILITIES: dict[str, FamilyCapabilities] = {row.name: row for row in (
+    FamilyCapabilities("nemochonk", wide_mxfp4=True),
+    FamilyCapabilities("qwen4-moe", qsa_index=True),
+    # Ornith reports the qwen4-moe family, but it uses the qwen35moe graph, which has no sparse attention index.
+    FamilyCapabilities("ornith", suffix_anchor=True),
+)}
+
+
+def model_capabilities(family: str, variant: ModelVariant | None = None) -> FamilyCapabilities:
+    """Capability row for a model. Ornith has its own, every other model uses the row of its family."""
+    row = "ornith" if variant is not None and variant.name.startswith("ornith") else family
+    return _CAPABILITIES.get(row) or FamilyCapabilities(row)
 
 
 @dataclass(frozen=True)
@@ -878,6 +1023,36 @@ def detect_draft_type(draft_path: str | Path) -> str | None:
     return None
 
 
+def detect_dflash_header(layout: GgufLayout | None) -> tuple[str, int | None] | None:
+    """(--spec-type, block size) of a draft whose header says it is a DFlash model, else None.
+
+    The engine refuses a type that does not match the draft, so this uses the same markers as
+    src/models/dflash.cpp. A header without tensors cannot be told apart and counts as DFlash-2.
+    """
+    if layout is None or layout.architecture != "dflash":
+        return None
+    names = {name for name, _ in layout.tensors}
+    if "markov_w1.weight" in names:
+        spec_type = "draft-dspark"
+    elif "selector_hidden.weight" in names:
+        spec_type = "draft-dflash2"
+    elif "lilicorr.hidden_size" in layout.kv:
+        spec_type = "draft-lilicorr"
+    else:
+        spec_type = "draft-dflash" if names else "draft-dflash2"
+    block_size = layout.get("block_size")
+    return spec_type, block_size if isinstance(block_size, int) and block_size > 1 else None
+
+
+def normalize_spec_type(value: str) -> str:
+    """Check a comma-separated --spec-type list against the names the engine knows."""
+    parts = [t.strip().lower() for t in value.split(",")]
+    unknown = [t for t in parts if t not in SPEC_TYPES]
+    if unknown:
+        raise LaunchConfigError(f"unsupported --spec-type '{', '.join(unknown)}'; expected {'|'.join(SPEC_TYPES)}")
+    return ",".join(parts)
+
+
 def _default_fill_ctas(sm_arch: str, tier: str) -> int:
     if sm_arch in ("sm_89", "sm_120"):
         return 8
@@ -907,6 +1082,9 @@ def select_tier_profile(
     tier = classify_vram_tier(vram_gib, vram_tier_override, small_tiers=small_tiers)
     is_linux = os_name == "linux"
     fill_ctas = _default_fill_ctas(gpu.sm_arch, tier)
+
+    if n_parallel is not None and not 1 <= int(n_parallel) <= MAX_PARALLEL:
+        raise LaunchConfigError(f"--n-parallel must be in 1..{MAX_PARALLEL}, got {n_parallel}")
 
     if backend == "vulkan":
         # AMD 12GB (or Vulkan) uses static -ot splitting with GDP3=0.
@@ -984,10 +1162,8 @@ def select_tier_profile(
 
     cfg = tier_table[tier]
     eff_np = cfg["np"] if n_parallel is None else int(n_parallel)
-    if eff_np < 1 or eff_np > 32:
-        raise LaunchConfigError(f"--n-parallel must be in 1..32, got {eff_np}")
 
-    # Expand in-graph MoE lookup ceiling for multi-user (-np 2..32) or high-VRAM tiers.
+    # Expand in-graph MoE lookup ceiling for multi-user (-np 2 and up) or high-VRAM tiers.
     max_in_graph = cfg["max_in_graph"]
     if eff_np > 1:
         max_in_graph = 32
@@ -1018,6 +1194,208 @@ def select_tier_profile(
         max_in_graph=max_in_graph,
         cache_ram_mib=0 if cache_ram_mib is None else int(cache_ram_mib),
         vulkan_gpu_moe_layers=0,
+    )
+
+
+# Estimated compute buffers in MiB per architecture: (fixed part, part per 1024 tokens of -ub).
+# NemoChonk used up to 2,786 MiB for -ub 4096 on an RTX 5090 with 512 tokens per slot. Longer contexts and the
+# other architectures are not measured yet, so the numbers are set high. An architecture that is not listed here keeps the tier table.
+_COMPUTE_MIB: dict[str, tuple[int, int]] = {
+    "nemochonk": (640, 608),
+    "nemotron_h_moe": (448, 512),
+    "qwen35moe": (512, 640),
+    "qwen4exp": (768, 704),
+    "qwen3moe": (512, 640),
+}
+# Gated delta net models: every full_attention_interval-th layer has a KV cache, the others have recurrent state.
+_DELTA_NET_ARCHS = ("qwen35moe", "qwen4exp")
+# Host lookup tables. llama.cpp keeps input embeddings in RAM even with -ngl all.
+_HOST_TABLE_RE = re.compile(r"^per_layer_token_embd\.")
+# Buffers and vision/draft graph scratch that come on top of a second model file.
+_EXTRA_MODEL_MIB = 256
+_MIB = 1024 * 1024
+
+
+def _to_mib(n_bytes: float) -> int:
+    return math.ceil(n_bytes / _MIB)
+
+
+def _per_layer(value: Any, n_layers: int) -> list[int] | None:
+    """Expand a GGUF scalar to all layers, or check that an array covers them."""
+    if isinstance(value, tuple):
+        return [int(v) for v in value[:n_layers]] if len(value) >= n_layers else None
+    return [int(value)] * n_layers if value is not None else None
+
+
+def gpu_weight_bytes(model: str | Path, layout: GgufLayout) -> int | None:
+    """Bytes that go to the GPU with -ngl all, over all shards. None if a shard is missing or has no tensors."""
+    layouts = [layout]
+    count = int(layout.kv.get("split.count") or 1)
+    if count > 1:
+        path = Path(model)
+        m = re.fullmatch(r"(.*-)00001(-of-\d{5}\.gguf)", path.name)
+        if m is None:
+            return None
+        for i in range(2, count + 1):
+            shard = read_gguf_layout(path.with_name(f"{m.group(1)}{i:05d}{m.group(2)}"))
+            if shard is None:
+                return None
+            layouts.append(shard)
+    if not all(part.tensors for part in layouts[1:]) or not any(part.tensors for part in layouts):
+        return None
+    return sum(size for part in layouts for name, size in part.tensors if not _HOST_TABLE_RE.match(name))
+
+
+def estimate_context_mib(
+    layout: GgufLayout, *, ctx: int, slots: int = 1, snapshots: int = 0, cache_type_k_idx: str | None = None,
+    draft: bool = False,
+) -> tuple[int, int, int] | None:
+    """(KV, sparse attention index, recurrent state) in MiB, or None if the header does not say enough.
+
+    KV uses q8_0 as the launcher always does. ``draft`` counts only the MTP layers when the file has some.
+    """
+    arch = layout.architecture
+    n_all, n_embd = layout.get("block_count"), layout.get("embedding_length")
+    heads = layout.get("attention.head_count")
+    if not n_all or not n_embd or not heads:
+        return None
+    n_head = max(heads) if isinstance(heads, tuple) else heads
+    kv_heads = _per_layer(layout.get("attention.head_count_kv") or heads, n_all)
+    if kv_heads is None or not n_head:
+        return None
+    key_len = layout.get("attention.key_length") or n_embd // n_head
+    value_len = layout.get("attention.value_length") or n_embd // n_head
+    n_mtp = int(layout.get("nextn_predict_layers") or 0)
+
+    recurrent = [False] * n_all
+    if arch in _DELTA_NET_ARCHS:
+        flags = _per_layer(layout.get("attention.recurrent_layers"), n_all)
+        interval = layout.get("full_attention_interval") or 4
+        recurrent = (
+            [bool(f) for f in flags] if flags is not None
+            else [i < n_all - n_mtp and (i + 1) % interval != 0 for i in range(n_all)]
+        )
+    elif arch in ("nemochonk", "nemotron_h_moe"):
+        # Nemotron-H also lists its MoE layers as blocks. They have a feed-forward size and no state.
+        ffn = layout.get("feed_forward_length")
+        has_ffn = _per_layer(ffn, n_all) if arch == "nemotron_h_moe" and isinstance(ffn, tuple) else None
+        recurrent = [kv_heads[i] == 0 and not (has_ffn and has_ffn[i]) for i in range(n_all)]
+
+    layers = range(n_all - n_mtp, n_all) if draft and n_mtp else range(n_all - n_mtp)
+    attention = [i for i in layers if not recurrent[i] and kv_heads[i] > 0]
+    n_recurrent = sum(recurrent[i] for i in layers)
+
+    kv_bytes = ctx * KV_TYPE_BYTES["q8_0"] * sum(kv_heads[i] * (key_len + value_len) for i in attention)
+
+    index_bytes = 0.0
+    index_width = int(layout.get("attention.indexer.head_count") or 0) * int(layout.get("attention.indexer.key_length") or 0)
+    if arch == "nemochonk":
+        index_bytes = ctx * KV_TYPE_BYTES["q8_0"] * index_width * len(attention)
+    elif arch == "qwen4exp":
+        # Two rows per token, raw and pooled, in F16 unless -ctkidx says otherwise. --compact-qsa is not
+        # subtracted, because an older engine ignores it and allocates the full size.
+        ratios = _per_layer(layout.get("attention.compress_ratios"), n_all)
+        n_index = sum(1 for i in attention if ratios is None or ratios[i])
+        index_bytes = ctx * KV_TYPE_BYTES[cache_type_k_idx or "f16"] * 2 * index_width * n_index
+
+    state_bytes = 0
+    if n_recurrent:
+        conv, inner, state, groups = (
+            layout.get(f"ssm.{key}") for key in ("conv_kernel", "inner_size", "state_size", "group_count"))
+        if not (conv and inner and state and groups):
+            return None
+        width = groups * state
+        history = width + 3 * (width + inner) if arch == "nemochonk" else inner + 2 * width
+        # Delta net models replay the last inputs on rollback, the others keep one copy per draft position.
+        copies = slots * (1 if arch in _DELTA_NET_ARCHS else 1 + snapshots)
+        state_bytes = 4 * n_recurrent * copies * ((conv - 1) * history + state * inner)
+    return _to_mib(kv_bytes), _to_mib(index_bytes), _to_mib(state_bytes)
+
+
+def _draft_mib(draft: Path, ctx: int) -> int | None:
+    """VRAM of a draft model: weights, KV and a fixed buffer allowance. None if the file is missing."""
+    try:
+        size = Path(draft).stat().st_size
+    except OSError:
+        return None
+    layout = read_gguf_layout(draft)
+    state = estimate_context_mib(layout, ctx=ctx, draft=True) if layout is not None else None
+    return _to_mib(size) + sum(state or ()) + _EXTRA_MODEL_MIB
+
+
+def plan_residency(
+    *,
+    model: Path,
+    profile: TierProfile,
+    vram_mib: float,
+    ctx: int,
+    ubatch: int | None = None,
+    draft: Path | None = None,
+    mmproj: Path | None = None,
+    snapshots: int = 0,
+    cache_type_k_idx: str | None = None,
+    keep_cache: str | None = None,
+) -> ResidencyPlan | None:
+    """Decide whether the whole model fits in VRAM. Returns None when the header does not say enough.
+
+    Usable VRAM is the card minus the per-OS -fitt margin of its tier. An explicit ``ubatch`` is never changed
+    and neither is ``ctx``. ``keep_cache`` names an option that only works with the MoE cache.
+    """
+    if profile.backend != "cuda":
+        return None
+    layout = read_gguf_layout(model)
+    if layout is None or layout.architecture not in _COMPUTE_MIB:
+        return None
+    weights = gpu_weight_bytes(model, layout)
+    state = estimate_context_mib(
+        layout, ctx=ctx, slots=profile.default_n_parallel, snapshots=snapshots, cache_type_k_idx=cache_type_k_idx)
+    if weights is None or state is None:
+        return None
+    file_mib = _to_mib(weights)
+    missing: str | None = None
+    if mmproj is not None:
+        try:
+            file_mib += _to_mib(Path(mmproj).stat().st_size) + _EXTRA_MODEL_MIB
+        except OSError:
+            missing = "--mmproj"
+    draft_mib = 0
+    if draft is not None:
+        size = _draft_mib(draft, ctx)
+        if size is None:
+            missing = "--draft"
+        draft_mib = size or 0
+    kv_mib, index_mib, recurrent_mib = state
+
+    usable = int(vram_mib - profile.fitt_mib)
+    fixed = file_mib + kv_mib + index_mib + recurrent_mib + draft_mib
+    base, per_1k = _COMPUTE_MIB[layout.architecture]
+    first = auto_ubatch(profile.default_ubatch, ctx) if ubatch is None else int(ubatch)
+    ladder = [first] if ubatch is not None else [first, *(u for u in RESIDENT_UBATCH_LADDER if u < first)]
+    for size in ladder:
+        # The attention mask adds two bytes for each context cell and batch row.
+        compute_mib = base + math.ceil(per_1k * size / 1024) + _to_mib(2 * ctx * size)
+        spare_mib = usable - fixed - compute_mib
+        if spare_mib >= RESIDENT_MIN_SPARE_MIB:
+            break
+
+    fits = spare_mib >= RESIDENT_MIN_SPARE_MIB
+    budget = f"{fixed + compute_mib} of {usable} MiB usable VRAM at -c {ctx} -ub {size}"
+    if keep_cache is not None:
+        reason = f"cached, because {keep_cache} needs the MoE cache (estimate: {budget})"
+    elif missing is not None:
+        reason = f"cached, because the {missing} file was not found and its size is unknown"
+    elif fits:
+        lowered = f", with -ub lowered from {first} to make room" if size != first else ""
+        reason = f"resident, all weights in VRAM: about {budget}, {spare_mib} MiB spare{lowered}"
+    else:
+        reason = (
+            f"cached, not everything fits{'' if size == first else f' even with -ub {size}'}: about {budget}, and "
+            f"{RESIDENT_MIN_SPARE_MIB} MiB must stay free. -c is unchanged"
+        )
+    return ResidencyPlan(
+        resident=fits and keep_cache is None and missing is None,
+        file_mib=file_mib, kv_mib=kv_mib, index_mib=index_mib, recurrent_mib=recurrent_mib,
+        draft_mib=draft_mib, compute_mib=compute_mib, spare_mib=spare_mib, reason=reason, ubatch=size,
     )
 
 
@@ -1056,6 +1434,14 @@ def _effective_spec_depth(profile: TierProfile, spec_depth: int | None) -> int:
     if slots == 1:
         return depth
     return min(depth, 1 if slots >= 11 else 2)
+
+
+def _uses_wide_spec(profile: TierProfile, model_family: str, temp: float, spec_type: str | None) -> bool:
+    """True for the exact n-gram plus MTP stack that greedy single-user NemoChonk uses by default."""
+    return (
+        profile.backend == "cuda" and model_family == "nemochonk" and profile.default_n_parallel == 1
+        and temp == 0 and spec_type in (None, NEMOCHONK_WIDE_SPEC)
+    )
 
 
 def _nemochonk_prefill_env(*, blackwell: bool, disk_stream: bool) -> dict[str, str]:
@@ -1109,7 +1495,9 @@ def build_launch_env(
     temp: float = 0.0,
     exact_prefill: bool = False,
     spec_type: str | None = None,
+    capabilities: FamilyCapabilities | None = None,
 ) -> dict[str, str]:
+    caps = capabilities or model_capabilities(model_family)
     if profile.backend == "vulkan":
         return {
             "LLAMA_NEMOCHONK_GDP3": "0",
@@ -1155,7 +1543,6 @@ def build_launch_env(
         env.update({
             "LLAMA_NEMOCHONK_GDP3": "compact",
             "LLAMA_CHONK_MEGAFUSE": "1",
-            "LLAMA_CHONK_WIDE_MXFP4": "1",
             "LLAMA_CHONK_FILL_OPT": "0",
             "LLAMA_CHONK_FILL_PRIO": "1",
             "LLAMA_MOE_CACHE_EVICT_POLICY": "class_lru",
@@ -1172,7 +1559,7 @@ def build_launch_env(
         })
         env.update(_nemochonk_prefill_env(
             blackwell=is_blackwell(compute_cap) and not exact_prefill, disk_stream=disk_stream))
-        if profile.default_n_parallel == 1 and has_draft and temp == 0 and spec_type in (None, "draft-mtp"):
+        if has_draft and _uses_wide_spec(profile, model_family, temp, spec_type):
             eff_depth = _effective_spec_depth(profile, spec_depth)
             last_bucket = 30 if profile.moe_cache_borrow == 1 else 31
             env.update({
@@ -1183,14 +1570,73 @@ def build_launch_env(
                 "LLAMA_SPEC_MTP_BUCKETS": ",".join(str(i) for i in range(1, eff_depth + 1)),
             })
 
+    if caps.wide_mxfp4:
+        env["LLAMA_CHONK_WIDE_MXFP4"] = "1"
     if disk_stream:
         env["LLAMA_MOE_CACHE_WILLNEED"] = "1"
     if pin_experts:
         env["LLAMA_MOE_PIN_EXPERTS"] = "1"
-    if has_draft and spec_type == "draft-dflash2":
+    if has_draft and "draft-dflash2" in (spec_type or "").split(","):
         env["CHONK_DFLASH2_BELLMAN"] = "1"
 
     return env
+
+
+def plan_opt_in_env(
+    capabilities: FamilyCapabilities,
+    profile: TierProfile,
+    *,
+    temp: float,
+    spec_type: str | None,
+    suffix_anchor: bool = False,
+    phase_pure_waves: bool = False,
+    hetero_moe: bool = False,
+    compact_qsa: bool = False,
+) -> tuple[dict[str, str], list[str]]:
+    """Env and notes for the v2.3 opt-in flags. A flag that cannot apply to this launch sets nothing."""
+    requested = [name for name, on in (
+        ("--suffix-anchor", suffix_anchor), ("--phase-pure-waves", phase_pure_waves),
+        ("--hetero-moe", hetero_moe), ("--compact-qsa", compact_qsa),
+    ) if on]
+    if not requested:
+        return {}, []
+    if profile.backend != "cuda":
+        raise LaunchConfigError(f"{', '.join(requested)} needs --backend cuda")
+    env: dict[str, str] = {}
+    notes: list[str] = []
+    slots = profile.default_n_parallel
+    if suffix_anchor:
+        if not capabilities.suffix_anchor:
+            notes.append("warning: --suffix-anchor is only for Ornith, so it stays off for this model")
+        elif slots != 1 or temp != 0:
+            notes.append("warning: --suffix-anchor needs -np 1 and --temp 0, so it stays off")
+        else:
+            env.update({
+                "CHONK_SUFFIX_EXTEND_MTP": "1", "CHONK_MTP_ADAPTIVE_N": "1", "CHONK_SUFFIX_ADAPTIVE_W": "1",
+            })
+            if "draft-mtp" not in (spec_type or "").split(","):
+                notes.append("warning: --suffix-anchor extends MTP drafts, so it has no effect without an MTP --draft")
+    if phase_pure_waves:
+        env["CHONK_PHASE_PURE_WAVES"] = "1"
+        if slots == 1:
+            notes.append("warning: --phase-pure-waves separates prefill and decode of different users, so it has no effect at -np 1")
+    if hetero_moe:
+        env["CHONK_HETERO_MOE"] = "1"
+        if profile.resident_vram:
+            notes.append(
+                "warning: --hetero-moe runs experts on the CPU that are not in VRAM, so it has no effect while all "
+                "weights are resident. Add --force-cmoe to use the MoE cache."
+            )
+    if compact_qsa:
+        if not capabilities.qsa_index:
+            notes.append("warning: --compact-qsa is only for the sparse attention index of Qwen4, so it stays off for this model")
+        elif slots != 1:
+            notes.append("warning: --compact-qsa needs -np 1, so it stays off")
+        else:
+            env["CHONK_QSA_COMPACT"] = "1"
+    if any(key in env for key in ("CHONK_PHASE_PURE_WAVES", "CHONK_HETERO_MOE", "CHONK_QSA_COMPACT")):
+        notes.append("[chonk] --phase-pure-waves, --hetero-moe and --compact-qsa need a v2.3 engine. Older ones ignore them.")
+    return env, notes
 
 
 def _target_path(path: Path, os_name: str) -> str:
@@ -1233,25 +1679,26 @@ def build_server_cmd(
     temp: float = 0.0,
     moe_cache_bias: float = 0.0,
     spec_type: str | None = None,
+    cache_type_k_idx: str | None = None,
 ) -> list[str]:
     if not 0.0 <= moe_cache_bias <= MOE_CACHE_BIAS_MAX:
         raise LaunchConfigError(f"--moe-cache-bias must be in 0.0..{MOE_CACHE_BIAS_MAX:.2f}, got {moe_cache_bias}")
     if moe_cache_bias > 0 and not profile.use_cmoe:
-        raise LaunchConfigError("--moe-cache-bias requires the CUDA MoE cache (not Vulkan or 96GB resident VRAM)")
+        raise LaunchConfigError("--moe-cache-bias requires the CUDA MoE cache (not Vulkan or resident VRAM)")
     if not math.isfinite(temp) or temp < 0:
         raise LaunchConfigError("--temp must be finite and non-negative")
     if cache_mib < 0:
         raise LaunchConfigError("--cache-mib must be non-negative")
     if cache_mib > 0 and not profile.use_cmoe:
         if profile.resident_vram:
-            raise LaunchConfigError("--cache-mib requires --force-cmoe on the 96GB resident tier")
+            raise LaunchConfigError("--cache-mib requires --force-cmoe when all weights are resident in VRAM")
         raise LaunchConfigError("--cache-mib requires CUDA with -cmoe")
     if mmproj_on_demand and mmproj is None:
         raise LaunchConfigError("--mmproj-on-demand requires --mmproj")
     if no_mmproj_offload and mmproj is None:
         raise LaunchConfigError("--no-mmproj-offload requires --mmproj")
     if ludicrous and (profile.backend != "cuda" or profile.resident_vram):
-        raise LaunchConfigError("--ludicrous requires CUDA with the in-graph MoE cache (not Vulkan or 96GB resident VRAM)")
+        raise LaunchConfigError("--ludicrous requires CUDA with the in-graph MoE cache (not Vulkan or resident VRAM)")
     if ubatch is not None and int(ubatch) <= 0:
         raise LaunchConfigError(f"--ubatch must be > 0, got {ubatch}")
     if threads is None:
@@ -1287,6 +1734,8 @@ def build_server_cmd(
         "--temp", "0" if temp == 0 else str(temp),
         "--seed", "35028",
     ]
+    if cache_type_k_idx is not None:
+        cmd.extend(["-ctkidx", cache_type_k_idx])
     if no_warmup:
         cmd.append("--no-warmup")
 
@@ -1318,15 +1767,9 @@ def build_server_cmd(
 
     if draft is not None:
         eff_depth = _effective_spec_depth(profile, spec_depth)
-        use_nemochonk_wide_spec = (
-            profile.backend == "cuda"
-            and model_family == "nemochonk"
-            and profile.default_n_parallel == 1
-            and temp == 0
-            and spec_type in (None, "draft-mtp")
-        )
+        use_nemochonk_wide_spec = _uses_wide_spec(profile, model_family, temp, spec_type)
         if use_nemochonk_wide_spec:
-            spec_type = "ngram-mod,draft-mtp"
+            spec_type = NEMOCHONK_WIDE_SPEC
         elif spec_type is not None:
             pass
         elif model_family == "mixtral":
@@ -1436,11 +1879,11 @@ def validate_launch_plan(plan: LaunchPlan) -> None:
 
     if plan.profile.resident_vram:
         if "-cmoe" in plan.cmd:
-            raise LaunchConfigError("96GB resident-VRAM mode must omit -cmoe")
+            raise LaunchConfigError("resident-VRAM mode must omit -cmoe")
         if "--moe-cache-fit" in plan.cmd:
-            raise LaunchConfigError("96GB resident-VRAM mode must omit --moe-cache-fit")
+            raise LaunchConfigError("resident-VRAM mode must omit --moe-cache-fit")
         if "--ludicrous" in plan.cmd:
-            raise LaunchConfigError("96GB resident-VRAM mode has no cold MoE misses for --ludicrous")
+            raise LaunchConfigError("resident-VRAM mode has no cold MoE misses for --ludicrous")
 
 
 # Total context per tier under --preset: (large models, models around 30B).
@@ -1606,6 +2049,12 @@ def create_launch_plan(
     moe_cache_bias: float = 0.0,
     sparse_down: str = "off",
     available_ram_bytes: int | None = None,
+    spec_type: str | None = None,
+    cache_type_k_idx: str | None = None,
+    suffix_anchor: bool = False,
+    phase_pure_waves: bool = False,
+    hetero_moe: bool = False,
+    compact_qsa: bool = False,
 ) -> LaunchPlan:
     os_name = detect_os(os_override)
     eff_backend = backend.strip().lower()
@@ -1619,6 +2068,13 @@ def create_launch_plan(
         raise LaunchConfigError("--disk-stream and --pin-experts are two modes; pass one of them")
     if (disk_stream or pin_experts) and eff_backend != "cuda":
         raise LaunchConfigError("--disk-stream and --pin-experts need the CUDA MoE cache; use --backend cuda")
+    if spec_type is not None:
+        spec_type = normalize_spec_type(spec_type)
+        if draft is None:
+            raise LaunchConfigError("--spec-type requires --draft")
+    if cache_type_k_idx is not None and cache_type_k_idx not in KV_TYPE_BYTES:
+        raise LaunchConfigError(
+            f"unsupported --cache-type-k-idx '{cache_type_k_idx}'; expected {'|'.join(KV_TYPE_BYTES)}")
     # nvidia-smi ignores CUDA_VISIBLE_DEVICES. Size for logical device 0
     # while preserving the complete mask and its order for the server.
     mask = os.environ.get("CUDA_VISIBLE_DEVICES", "0") if gpu_index is None else str(gpu_index)
@@ -1642,6 +2098,7 @@ def create_launch_plan(
         elif eff_family == "nemochonk":
             # Only the filename says NemoChonk, and the header names another architecture.
             eff_family = "generic"
+    capabilities = model_capabilities(eff_family, variant or detect_model_variant(model, model_family))
     if vulkan_gpu_moe_layers is None:
         small_card = preset is not None and classify_vram_tier(
             gpu.vram_mib / 1024.0, vram_tier, small_tiers=True) in ("8GB", "10GB")
@@ -1660,7 +2117,24 @@ def create_launch_plan(
         small_tiers=preset is not None,
     )
     notes: list[str] = []
-    spec_type: str | None = None
+    if draft is not None:
+        dflash = detect_dflash_header(read_gguf_layout(draft))
+        if spec_type is None and dflash is not None:
+            spec_type = dflash[0]
+        elif spec_type is None and preset is not None:
+            spec_type = detect_draft_type(draft)
+            if spec_type is None and variant is not None and not variant.has_mtp:
+                spec_type = "draft-simple"
+            if spec_type == "draft-mtp" and eff_family == "nemochonk":
+                spec_type = None  # the NemoChonk default, which adds n-gram drafts for a single greedy user
+            if spec_type == "draft-dflash2" and spec_depth is None:
+                spec_depth = 4
+        if (
+            spec_depth is None and dflash is not None and dflash[1] is not None
+            and dflash[0] in (spec_type or "").split(",") and profile.default_n_parallel == 1
+        ):
+            # One block holds the last accepted token plus block_size - 1 drafted ones.
+            spec_depth = dflash[1] - 1
     if preset is not None:
         if ctx is None:
             ctx = preset_ctx(preset, profile, variant, identity.context_length)
@@ -1672,6 +2146,45 @@ def create_launch_plan(
             )
         if profile.tier in ("8GB", "10GB"):
             notes.append(f"[chonk] preset: {profile.tier} settings are estimates, not measured. Lower -c or -ub if VRAM runs out.")
+    eff_ctx = profile.default_ctx if ctx is None else int(ctx)
+    cache_options = {
+        "--force-cmoe": force_cmoe,
+        "--disk-stream": disk_stream,
+        "--pin-experts": pin_experts,
+        "--ludicrous": ludicrous,
+        "--cache-mib": cache_mib > 0,
+        "--moe-cache-bias": moe_cache_bias > 0,
+    }
+    snapshots = 0
+    if draft is not None:
+        snapshots = _effective_spec_depth(profile, spec_depth)
+        if _uses_wide_spec(profile, eff_family, temp, spec_type):
+            snapshots = 31
+    residency = plan_residency(
+        model=model,
+        profile=profile,
+        vram_mib=gpu.vram_mib,
+        ctx=eff_ctx,
+        ubatch=ubatch,
+        draft=draft,
+        mmproj=None if no_mmproj_offload else mmproj,
+        snapshots=snapshots,
+        cache_type_k_idx=cache_type_k_idx,
+        # The 96GB tier is resident without a budget, so there these options keep their own error messages.
+        keep_cache=None if profile.resident_vram else next((name for name, on in cache_options.items() if on), None),
+    )
+    if residency is not None and residency.resident:
+        profile = replace(
+            profile, resident_vram=True, use_cmoe=False, use_moe_cache_fit=False,
+            moe_cache_borrow=0, selective_prefill_stream=0,
+        )
+        ubatch = residency.ubatch
+    elif residency is not None and profile.resident_vram:
+        profile = replace(
+            profile, resident_vram=False, use_cmoe=True, use_moe_cache_fit=True,
+            moe_cache_borrow=1, selective_prefill_stream=1,
+        )
+    if preset is not None:
         if not (disk_stream or pin_experts) and profile.use_cmoe:
             if preset == "low-ram":
                 disk_stream = True
@@ -1682,7 +2195,7 @@ def create_launch_plan(
                 if mode:
                     notes.append(f"[chonk] preset {preset}: not enough free RAM for the whole model, using --{mode}")
         elif preset == "low-ram" and not profile.use_cmoe:
-            notes.append("[chonk] preset low-ram: all weights are in VRAM on this tier, so nothing is streamed from disk")
+            notes.append("[chonk] preset low-ram: all weights are in VRAM, so nothing is streamed from disk")
         if (
             mmproj is not None and not mmproj_on_demand and not no_mmproj_offload
             and profile.tier in ("8GB", "10GB", "12GB")
@@ -1690,15 +2203,9 @@ def create_launch_plan(
             notes.append(
                 f"[chonk] hint: add --mmproj-on-demand on a {profile.tier} GPU to free the vision projector's VRAM between images"
             )
-        if draft is not None:
-            spec_type = detect_draft_type(draft)
-            if spec_type is None and variant is not None and not variant.has_mtp:
-                spec_type = "draft-simple"
-            if spec_type == "draft-dflash2" and spec_depth is None:
-                spec_depth = 4
     if (disk_stream or pin_experts) and not profile.use_cmoe:
         raise LaunchConfigError(
-            "--disk-stream and --pin-experts need experts in host RAM; add --force-cmoe on the 96GB resident tier"
+            "--disk-stream and --pin-experts need experts in host RAM; add --force-cmoe when all weights are resident in VRAM"
         )
     env = build_launch_env(
         profile,
@@ -1715,6 +2222,7 @@ def create_launch_plan(
         temp=temp,
         exact_prefill=preset == "quality",
         spec_type=spec_type,
+        capabilities=capabilities,
     )
     sparse_env, sparse_notes = plan_sparse_down(
         sparse_down, backend=eff_backend, activation=detect_ffn_activation(eff_family, variant, identity))
@@ -1743,7 +2251,28 @@ def create_launch_plan(
         temp=temp,
         moe_cache_bias=moe_cache_bias,
         spec_type=spec_type,
+        cache_type_k_idx=cache_type_k_idx,
     )
+    opt_in_env, opt_in_notes = plan_opt_in_env(
+        capabilities,
+        profile,
+        temp=temp,
+        spec_type=cmd[cmd.index("--spec-type") + 1] if draft is not None else None,
+        suffix_anchor=suffix_anchor,
+        phase_pure_waves=phase_pure_waves,
+        hetero_moe=hetero_moe,
+        compact_qsa=compact_qsa,
+    )
+    env.update(opt_in_env)
+    notes.extend(opt_in_notes)
+    if cache_type_k_idx is not None:
+        notes.append("[chonk] -ctkidx needs a v2.3 engine. Older ones stop with an unknown argument error.")
+    slots = profile.default_n_parallel
+    if slots > 32:
+        notes.append(
+            f"[chonk] -np {slots}: {eff_ctx // slots} tokens of context for each slot (-c {eff_ctx}). "
+            "Raise -c if requests need more."
+        )
     if moe_cache_bias > 0:
         notes.append(
             f"[chonk] NON-EXACT opt-in: --moe-cache-bias={moe_cache_bias:g} may route to cached experts "
@@ -1768,6 +2297,7 @@ def create_launch_plan(
         preset=preset,
         model_variant=variant.name if variant else None,
         notes=tuple(notes),
+        residency=residency,
     )
     validate_launch_plan(plan)
     return plan
@@ -1791,6 +2321,8 @@ def plan_to_dict(plan: LaunchPlan) -> dict[str, Any]:
         payload["model_variant"] = plan.model_variant
     if plan.notes:
         payload["notes"] = list(plan.notes)
+    if plan.residency is not None:
+        payload["residency"] = asdict(plan.residency)
     return payload
 
 
@@ -1844,9 +2376,12 @@ def client_base_url(host: str, port: int) -> str:
 
 
 def build_client_config(
-    client: str, *, host: str, port: int, model: Path | None, os_name: str,
+    client: str, *, host: str, port: int, model: Path | None, os_name: str, slot_ctx: int | None = None,
 ) -> dict[str, str]:
-    """Connection settings for one client, plus the same settings as pasteable text."""
+    """Connection settings for one client, plus the same settings as pasteable text.
+
+    ``slot_ctx`` is the context of one slot (-c divided by -np), or None when it is not known.
+    """
     if client not in CLIENTS:
         raise LaunchConfigError(f"unsupported --print-client-config '{client}'; expected {'|'.join(CLIENTS)}")
     root = client_base_url(host, port)
@@ -1865,12 +2400,21 @@ def build_client_config(
     if client == "claude-code":
         # Claude Code adds /v1/messages itself.
         base_url = root
-        text = env_lines({
+        env = {
             "ANTHROPIC_BASE_URL": root,
             "ANTHROPIC_AUTH_TOKEN": key,
             "ANTHROPIC_MODEL": model_id,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": model_id,
-        }) + "\nclaude"
+        }
+        if slot_ctx is not None:
+            env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(slot_ctx)
+            note = "# CLAUDE_CODE_MAX_CONTEXT_TOKENS must match the server: -c divided by -np."
+        else:
+            note = (
+                "# Also set CLAUDE_CODE_MAX_CONTEXT_TOKENS to the server's -c divided by -np.\n"
+                "# Add -c to this command to have it printed here."
+            )
+        text = f"{env_lines(env)}\n{note}\nclaude"
     elif client == "cline":
         text = json.dumps({
             "API Provider": "OpenAI Compatible",
@@ -1879,7 +2423,15 @@ def build_client_config(
             "Model ID": model_id,
         }, indent=2)
     elif client == "openwebui":
-        text = env_lines({"OPENAI_API_BASE_URL": api_url, "OPENAI_API_KEY": key}) + "\nopen-webui serve"
+        # Each of these sends extra requests to the model after or during a chat.
+        text = env_lines({
+            "OPENAI_API_BASE_URL": api_url,
+            "OPENAI_API_KEY": key,
+            "ENABLE_TITLE_GENERATION": "False",
+            "ENABLE_TAGS_GENERATION": "False",
+            "ENABLE_FOLLOW_UP_GENERATION": "False",
+            "ENABLE_AUTOCOMPLETE_GENERATION": "False",
+        }) + "\nopen-webui serve"
     else:
         text = env_lines({"OPENAI_BASE_URL": api_url, "OPENAI_API_KEY": key, "OPENAI_MODEL": model_id})
     return {"client": client, "base_url": base_url, "model": model_id, "text": text}
@@ -1947,7 +2499,7 @@ def estimate_host_ram_bytes(
 ) -> int | None:
     """Conservative estimate of host RAM llama-server will pin for this plan.
 
-    CUDA with -cmoe (every tier except 96GB resident) keeps the MoE expert tensors
+    CUDA with -cmoe (every plan that is not resident) keeps the MoE expert tensors
     in pinned host memory (cudaMallocHost), and --moe-cache-fit only copies a hot
     subset into VRAM. Vulkan does the same through the static -ot ...=CPU override.
     Pinned memory can't be swapped or reclaimed, and the experts are nearly the
@@ -1960,7 +2512,7 @@ def estimate_host_ram_bytes(
     mapped weights stay reclaimable, so only the experts count. When the GGUF
     header gives no expert size we fall back to the full file size.
 
-    96GB resident mode puts all weights in VRAM, so only draft + overhead count.
+    Resident mode puts all weights in VRAM, so only draft + overhead count.
     Returns None when the target file can't be stat'ed (llama-server will report
     the missing file itself).
     """
@@ -2028,7 +2580,7 @@ def collect_launch_warnings(
                 "(UD-Q8_K_XL uses ~9.5 GiB dense), or lower -ub and -c to free VRAM for the expert cache."
             )
 
-    if plan.backend == "cuda" and plan.profile.tier == "24GB" and eff_ubatch > 512:
+    if plan.backend == "cuda" and plan.profile.tier == "24GB" and eff_ubatch > 512 and not plan.profile.resident_vram:
         warnings.append(
             f"warning: -ub {eff_ubatch} on a 24 GB GPU can reserve up to ~3.8 GiB of compute buffer "
             "(and heavy dense quants like UD-Q8_K_XL take ~9.5 GiB), reducing MoE expert cache headroom. "
@@ -2065,7 +2617,7 @@ def collect_launch_warnings(
         )
 
     hinted = any("--mmproj-on-demand" in note for note in plan.notes)
-    if mmproj is not None and not no_mmproj_offload and not hinted and plan.profile.tier in ("8GB", "10GB", "12GB", "16GB", "24GB", "32GB", "48GB"):
+    if mmproj is not None and not no_mmproj_offload and not hinted and not plan.profile.resident_vram and plan.profile.tier != "96GB":
         warnings.append(
             f"warning: --mmproj on a {plan.profile.tier} GPU uses ~1.83 GiB (Q8_0) or ~3.38 GiB (BF16) of VRAM, "
             "reducing MoE expert cache capacity. --mmproj-on-demand frees projector VRAM between images. "
@@ -2125,7 +2677,49 @@ def check_host_ram(
     return None
 
 
+_HF_FLAG_RE = re.compile(r"--?hf")
+_HF_REPO_RE = re.compile(r"([\w.-]+/[\w.-]+)(?::([\w.-]+))?", re.ASCII)
+
+
+def hf_download_error(argv: list[str]) -> str | None:
+    """Message for llama-server's -hf options, or None if argv has none of them.
+
+    argparse would read -hf as -h, print the help and exit with 0.
+    """
+    flags = [i for i, token in enumerate(argv) if _HF_FLAG_RE.match(token)]
+    if not flags:
+        return None
+    repo, include = "<owner>/<repo>", "*.gguf"
+    for i in flags:
+        name, _, value = argv[i].partition("=")
+        if name in ("-hf", "-hfr", "--hf-repo"):
+            m = _HF_REPO_RE.fullmatch(value or (argv[i + 1] if i + 1 < len(argv) else ""))
+            if m:
+                repo = m.group(1)
+                include = f"*{m.group(2)}*.gguf" if m.group(2) else include
+    return (
+        f"error: {argv[flags[0]].partition('=')[0]} is not supported, the launcher only opens local GGUF files.\n"
+        "Download the model first, then pass the file:\n"
+        f'  hf download {repo} --include "{include}" --local-dir .\n'
+        "  chonk -m <file>.gguf --preset auto"
+    )
+
+
+def _np_arg(value: str) -> int:
+    try:
+        slots = int(value)
+    except ValueError:
+        slots = 0
+    if not 1 <= slots <= MAX_PARALLEL:
+        raise argparse.ArgumentTypeError(f"must be a whole number in 1..{MAX_PARALLEL}, got {value}")
+    return slots
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    hf_error = hf_download_error(sys.argv[1:] if argv is None else argv)
+    if hf_error is not None:
+        print(hf_error, file=sys.stderr)
+        raise SystemExit(2)
     p = argparse.ArgumentParser(
         description="Cross-platform chonk.cpp v2 launcher (Linux + Windows, 8GB-96GB CUDA & 12GB Vulkan)."
     )
@@ -2152,9 +2746,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--vram-tier", default="auto", help="Override VRAM tier (auto|8GB|10GB|12GB|16GB|24GB|32GB|48GB|96GB)")
     p.add_argument("--gpu-index", type=int, default=None, help="GPU device index for nvidia-smi / CUDA_VISIBLE_DEVICES (preserves ambient CUDA_VISIBLE_DEVICES when omitted)")
     p.add_argument(
-        "-np", "--n-parallel", type=int, default=None,
+        "-np", "--n-parallel", type=_np_arg, default=None,
         help=(
-            "Concurrent slots (1..32; defaults to 8 on 96GB). At -np 8, 16, or 32, "
+            f"Concurrent slots (1..{MAX_PARALLEL}; defaults to 8 on 96GB). The slots share -c. At -np 8, 16, or 32, "
             "chonk.cpp v2.0 auto-clamps RS snapshots (W=2 at -np 8, W=1 at -np 16/32) "
             "and coalesces MoE decode waves into one in-graph H2D union"
         ),
@@ -2166,14 +2760,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "-t", "--threads", type=int, default=None,
         help="CPU threads for -t/-tb (default: physical cores available to this process)",
     )
+    p.add_argument("--spec-type", default=None, metavar="TYPE",
+                   help="Speculation type for --draft, or a comma-separated list. Default: from the draft's GGUF header, "
+                   f"else the family default. One of: {', '.join(SPEC_TYPES)}")
+    p.add_argument("--suffix-anchor", action="store_true",
+                   help="Opt in to longer MTP drafts from repeated text (Ornith only, needs -np 1 and --temp 0). Default: off")
+    p.add_argument("-ctkidx", "--cache-type-k-idx", choices=tuple(KV_TYPE_BYTES), default=None,
+                   help="KV type of the sparse attention index, passed to llama-server. Needs a v2.3 engine. Default: engine default")
+    p.add_argument("--phase-pure-waves", action="store_true",
+                   help="Opt in to separate prefill and decode batches for multiple users. Needs a v2.3 engine. Default: off")
+    p.add_argument("--hetero-moe", action="store_true",
+                   help="Opt in to running experts on the CPU when they are not in the VRAM cache. Needs a v2.3 engine. Default: off")
+    p.add_argument("--compact-qsa", action="store_true",
+                   help="Opt in to a smaller sparse attention index (Qwen4 only, needs -np 1). Needs a v2.3 engine. Default: off")
     p.add_argument("--spec-depth", type=int, default=None,
-                   help="Draft depth (capped at 2 for 2-15 slots and 1 for 16 slots. Omit --draft above 16 slots.)")
+                   help="Draft depth (default 2, or block size - 1 for a DFlash draft. Capped at 2 for 2-10 slots and 1 for 11-16 slots. Omit --draft above 16 slots.)")
     p.add_argument("--cache-mib", type=int, default=0,
-                   help="Fixed CUDA MoE cache in MiB (0 = automatic, requires --force-cmoe on 96GB for a fixed size)")
+                   help="Fixed CUDA MoE cache in MiB (0 = automatic, a fixed size requires --force-cmoe on 96GB)")
     p.add_argument("--cache-ram", dest="cache_ram_mib", type=int, default=None, help="Prompt cache RAM in MiB")
     p.add_argument("--vulkan-gpu-moe-layers", type=int, default=None,
                    help="MoE layers kept on GPU under --backend vulkan (default: 3, or 0 with --preset on 8GB and 10GB)")
-    p.add_argument("--force-cmoe", action="store_true", help="Force -cmoe/--moe-cache-fit even on 96GB tier")
+    p.add_argument("--force-cmoe", action="store_true", help="Always use -cmoe/--moe-cache-fit, even when all weights fit in VRAM")
     p.add_argument(
         "--experimental-prefetch",
         action="store_true",
@@ -2239,8 +2846,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--port", type=int, default=8080, help="Server listen port")
     p.add_argument("--temp", "--temperature", type=float, default=0.0,
                    help="Target temperature (default: 0, greedy). MTP drafts stay greedy.")
-    p.add_argument("--dry-run", action="store_true", help="CPU-only plan generation; never spawns nvidia-smi or llama-server")
-    p.add_argument("--print-cmd", action="store_true", help="Print reproducible command and env without executing")
+    p.add_argument("--dry-run", action="store_true", help="Print the plan without looking at this machine's GPU. It assumes 24 GB unless --vram-gib or --vram-tier is "
+                   "passed. Use --print-cmd to plan for the local GPU")
+    p.add_argument("--print-cmd", action="store_true", help="Detect the local GPU, then print the command and env without starting the server")
     p.add_argument(
         "--print-client-config", choices=CLIENTS, default=None,
         help="Print settings that point a client at --host/--port, then exit without starting the server",
@@ -2270,6 +2878,7 @@ def main(argv: list[str] | None = None) -> int:
             client_config = build_client_config(
                 args.print_client_config, host=args.host, port=args.port, model=args.model,
                 os_name=detect_os(args.os_override),
+                slot_ctx=args.ctx // (args.n_parallel or 1) if args.ctx else None,
             )
             if _client_config_only(args):
                 print(client_config["text"])
@@ -2316,11 +2925,32 @@ def main(argv: list[str] | None = None) -> int:
                 read_mem_available_bytes()
                 if args.preset is not None and not plan_only and not args.skip_ram_check else None
             ),
+            spec_type=args.spec_type,
+            cache_type_k_idx=args.cache_type_k_idx,
+            suffix_anchor=args.suffix_anchor,
+            phase_pure_waves=args.phase_pure_waves,
+            hetero_moe=args.hetero_moe,
+            compact_qsa=args.compact_qsa,
         )
+        if client_config is not None:
+            # The plan knows the final context, so the settings can name it.
+            total_ctx = int(plan.cmd[plan.cmd.index("-c") + 1])
+            client_config = build_client_config(
+                args.print_client_config, host=args.host, port=args.port, model=args.model, os_name=plan.os_name,
+                slot_ctx=total_ctx // plan.profile.default_n_parallel if total_ctx > 0 else None,
+            )
     except LaunchConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    if plan.gpu.source == "dry-run-default":
+        print(
+            "[chonk] --dry-run does not look at your GPU and assumes 24 GB of VRAM. Use --print-cmd to plan for the "
+            "local GPU, or pass --vram-gib.",
+            file=sys.stderr,
+        )
+    if plan.residency is not None:
+        print(f"[chonk] residency: {plan.residency.reason}", file=sys.stderr)
     for note in plan.notes:
         print(note, file=sys.stderr)
 

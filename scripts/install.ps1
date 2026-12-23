@@ -84,11 +84,9 @@ $detectedVramGib = $VramGib
 
 if ($effBackend -eq "vulkan") {
     $gpuName = "Vulkan GPU"
-    if ($detectedVramGib -le 0) { $detectedVramGib = 12.0 }
 } elseif ($DryRun) {
     if ($effBackend -eq "auto") { $effBackend = "cuda" }
     $gpuName = "DryRun-GPU ($effBackend)"
-    if ($detectedVramGib -le 0) { $detectedVramGib = 24.0 }
 } else {
     $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
     if ($smi) {
@@ -112,7 +110,6 @@ if ($effBackend -eq "vulkan") {
             if ($ad.Name -match "AMD|Radeon|Intel|Arc") {
                 $effBackend = "vulkan"
                 $gpuName = $ad.Name
-                if ($detectedVramGib -le 0) { $detectedVramGib = 12.0 }
                 break
             }
         }
@@ -120,8 +117,12 @@ if ($effBackend -eq "vulkan") {
     if ($effBackend -eq "auto") {
         throw "Could not detect NVIDIA CUDA (nvidia-smi) or AMD/Intel Vulkan GPU. Re-run with -Backend cuda or -Backend vulkan."
     }
-    if ($detectedVramGib -le 0) { $detectedVramGib = 24.0 }
+    if ($effBackend -eq "cuda" -and $gpuName -eq "unknown") {
+        Write-Warning "nvidia-smi is missing or found no GPU, so the CUDA build is installed without checking your GPU."
+        Write-Warning "chonk needs nvidia-smi to size a launch. Fix the NVIDIA driver, or pass --vram-gib to chonk."
+    }
 }
+$vramLabel = if ($detectedVramGib -gt 0) { "$detectedVramGib" } else { "unknown" }
 
 if ($Version -eq "latest") {
     $downloadBase = "https://github.com/$Repo/releases/latest/download"
@@ -136,12 +137,12 @@ $shimCmdPath = Join-Path $shimBinDir "chonk.cmd"
 
 if ($DryRun) {
     Write-Host "[dry-run] repo=$Repo version=$Version"
-    Write-Host "[dry-run] backend=$effBackend gpu='$gpuName' vram_gib=$detectedVramGib"
+    Write-Host "[dry-run] backend=$effBackend gpu='$gpuName' vram_gib=$vramLabel"
     Write-Host "[dry-run] sha256sums_url=$sumsUrl"
     Write-Host "[dry-run] asset_pattern=chonk-*-$targetSuffix"
     Write-Host "[dry-run] install_dir=$InstallDir"
     Write-Host "[dry-run] shim_path=$shimCmdPath"
-    Write-Host "chonk --model D:\models\NemoChonk-Nano-95B-Q8_0-MXFP4.gguf"
+    Write-Host "chonk --model D:\models\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"
     $ErrorActionPreference = $prevErrorAction
     return
 }
@@ -258,11 +259,11 @@ exit /b %ERRORLEVEL%
     }
 
     Write-Host ""
-    Write-Host "Installed chonk.cpp ($effBackend, GPU: $gpuName, $detectedVramGib GiB) to $InstallDir"
+    Write-Host "Installed chonk.cpp ($effBackend, GPU: $gpuName, $vramLabel GiB) to $InstallDir"
     Write-Host "CLI shim installed at $shimCmdPath"
     Write-Host ""
     Write-Host "Run with 1 line:"
-    Write-Host "chonk --model D:\models\NemoChonk-Nano-95B-Q8_0-MXFP4.gguf"
+    Write-Host "chonk --model D:\models\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"
 } finally {
     $ErrorActionPreference = $prevErrorAction
     [Net.ServicePointManager]::SecurityProtocol = $prevTls

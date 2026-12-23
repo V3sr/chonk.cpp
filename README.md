@@ -11,21 +11,34 @@ Install [v2.2.0](https://github.com/V3sr/chonk.cpp/releases/tag/v2.2.0) with 64-
 **Windows PowerShell**
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.2.0/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
-powershell -NoProfile -File install.ps1 -Version v2.2.0 -Backend cuda
+powershell -NoProfile -File install.ps1 -Version v2.2.0
 ```
 **Linux Bash**
 ```bash
 curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.2.0/scripts/install.sh &&
-bash install.sh --version v2.2.0 --backend cuda
+bash install.sh --version v2.2.0
 ```
+
+Both installers detect CUDA or Vulkan and check the SHA-256 of the download. If you download an archive yourself, check it in its folder:
+```bash
+curl -fLO https://github.com/V3sr/chonk.cpp/releases/download/v2.2.0/SHA256SUMS.txt &&
+sha256sum --check --ignore-missing SHA256SUMS.txt
+```
+```powershell
+Invoke-WebRequest https://github.com/V3sr/chonk.cpp/releases/download/v2.2.0/SHA256SUMS.txt -UseBasicParsing -OutFile SHA256SUMS.txt
+Get-ChildItem chonk-*.zip | ForEach-Object { if (Select-String -Quiet -SimpleMatch (Get-FileHash $_).Hash SHA256SUMS.txt) { "OK $_" } else { "MISMATCH $_" } }
+```
+**WSL2:** update the NVIDIA driver in Windows. Do not install a Linux NVIDIA driver inside WSL2.
 
 Save the [Q8_0 target](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf) and [MTP draft](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf) together outside the install folder. If you used the installer, open a new terminal in the model folder and start the server.
 ```bash
-chonk -m NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf -md mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf -c 8192 -np 1
+chonk -m NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf -md mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf --preset auto
 ```
+`--preset auto` picks the context size and memory settings for your GPU. Add `--print-cmd` to see them without starting the server, or `-c` to set the context yourself.
+
 If you unpacked the archive manually, run this command from its root with both files in the `models` subfolder.
 ```bash
-python chonk_launch.py -m models/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf -md models/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf --bin-dir bin -c 8192 -np 1
+python chonk_launch.py -m models/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf -md models/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf --bin-dir bin --preset auto
 ```
 When `GET /health` on port `8080` returns HTTP 200, the server is ready.
 
@@ -176,7 +189,7 @@ llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --ple Qwen4-35B-A3B-
 ## FAQ, Architecture & Receipts
 <details><summary>FAQ and troubleshooting</summary>
 
-- **Slower on Windows?** Compare Cold with Cold and Warm with Warm. Set `--temp 0` on the client and server. Sampling at `--temp 0.8` can reduce draft acceptance. Check PCIe under load (Gen3 vs Gen4), leave VRAM for WDDM and check `--dry-run` for `-lm none`, which disables `mmap`.
+- **Slower on Windows?** Compare Cold with Cold and Warm with Warm. Set `--temp 0` on the client and server. Sampling at `--temp 0.8` can reduce draft acceptance. Check PCIe under load (Gen3 vs Gen4), leave VRAM for WDDM and check that `--print-cmd` shows `-lm none`, which disables `mmap`. `--dry-run` does not look at your GPU. It assumes 24 GB unless you pass `--vram-gib`.
 - **Linux `SIGILL`?** v1.2.0 required GFNI ([#6](https://github.com/V3sr/chonk.cpp/issues/6)). Use v1.2.2 or newer. Portable builds target AVX2, FMA, F16C and BMI2. CI checks the ISA and [#11](https://github.com/V3sr/chonk.cpp/pull/11) warns about native builds.
 - **`pattern ^ses` warning?** The JSON Schema converter needs both anchors. Use `^ses.*$` for a single line starting with `ses`.
 
