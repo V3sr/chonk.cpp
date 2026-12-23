@@ -39,6 +39,8 @@ When `GET /health` on port `8080` returns HTTP 200, the server is ready.
 | NemoChonk | [`mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf) | 1.80 GiB | Optional MTP draft |
 | NemoChonk | [ggml-org Q8_0 projector](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/blob/main/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf) | 1.83 GB | Vision |
 | Qwen4 | [Unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main) `UD-IQ4_XS`, `UD-Q4_K_M`, `Q8_0` | Varies | Speed tests used UD-IQ4_XS shard 1. [ggml-org](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/main) lists plain `Q4_K_M`. |
+| Qwen4 | [`Q5_K_M-F16p`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf) | 25.65 GiB | 0.037270 KLD vs Q8_0 (92.89% Top-1). Pair with the engram table below |
+| Qwen4 | [`Q6_K-F16p`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf) | 29.04 GiB | 0.028761 KLD vs Q8_0 (93.68% Top-1). Pair with the engram table below |
 | Qwen4 | [`dflash2-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/dflash2-Qwen4-35B-A3B-Q4_K_M.gguf) | 229 MiB | DFlash-2 draft for text |
 | Qwen4 | [`Qwen4-35B-A3B-engram-Q8_0.gguf_file`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/Qwen4-35B-A3B-engram-Q8_0.gguf_file) | 20.27 GiB | Host embedding table. **0.0000 PLE KLD**. Keep the extension. |
 | Qwen4 | [`mmproj-Qwen4-35B-A3B-Q8_0.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/mmproj-Qwen4-35B-A3B-Q8_0.gguf) | 586 MiB | Vision projector |
@@ -46,6 +48,9 @@ When `GET /health` on port `8080` returns HTTP 200, the server is ready.
 | Cascade-3 30B | [`Q5_1-F16p`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf) | 24.65 GiB | 0.026284 KLD vs BF16 (93.48% Top-1) |
 | Cascade-3 30B | [`Q5_1-Q8_0-F16p`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf) | 28.92 GiB | 0.022101 KLD vs BF16 (93.63% Top-1) |
 | Cascade-3 30B | [`Q8_0`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf) | 33.20 GiB | 0.017355 KLD vs BF16 (94.66% Top-1) |
+| Ornith-1.5 35B | [`Q4_K_M-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf) | 24.63 GiB | 0.039918 KLD vs BF16 (91.08% Top-1) |
+| Ornith-1.5 35B | [`Q5_K_M-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf) | 26.52 GiB | 0.028103 KLD vs BF16 (93.48% Top-1) |
+| Ornith-1.5 35B | [`Q6_K-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q6_K-F16p.gguf) | 29.91 GiB | 0.023866 KLD vs BF16 (93.97% Top-1) |
 
 | File | Bytes | SHA-256 | Use |
 | - | - | - | - |
@@ -56,6 +61,11 @@ When `GET /health` on port `8080` returns HTTP 200, the server is ready.
 | [`Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf) | 26,463,002,240 | `8f1e88dc3696e861f63d9589e26e23d286a6e19f8d65b92fce31e29b35f805dd` | 24.65 GiB, 0.026284 KLD vs BF16 |
 | [`Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf) | 31,052,816,000 | `2769eacd7e430524e23c2f74fd4e4c298dcaadd16b04a6e655e06e6b9d4e1cfc` | 28.92 GiB, 0.022101 KLD vs BF16 |
 | [`Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf) | 35,642,629,760 | `9e574f19900816a380ce462e424e0f38d9c48f570c396abcde708d82e34133a6` | 33.20 GiB, 0.017355 KLD vs BF16 |
+| [`Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/resolve/main/Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf) | 27,540,528,480 | `848531daae706062c9f9702ea60ad7a32aa3fe522ede7f1b967d3916ceaca0c8` | 25.65 GiB, 0.037270 KLD vs Q8_0 |
+| [`Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/resolve/main/Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf) | 31,180,854,624 | `ee8a480c99c15436e63d2d91f39f3590f4337028fcd2f7e5a9768752024a5b3e` | 29.04 GiB, 0.028761 KLD vs Q8_0 |
+| [`Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf) | 26,441,709,856 | `95fbbee26ebffe2bb5b1d730b6c6e71dcb6c0e0fbefdab4f3779c583d7c0c3bc` | 24.63 GiB, 0.039918 KLD vs BF16 |
+| [`Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf) | 28,480,141,600 | `4f3bd717988360f091a9aafdf71ec1a62503748ad9cba72d35b5ae1100f3748b` | 26.52 GiB, 0.028103 KLD vs BF16 |
+| [`Ornith-1.5-35B-A3B-Q6_K-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q6_K-F16p.gguf) | 32,116,603,168 | `74733f63f79e7ada3c33e0e766c583ed9b477a6265e24a330463864e2e91c1aa` | 29.91 GiB, 0.023866 KLD vs BF16 |
 
 </details>
 <details><summary>Vision commands for NemoChonk and Qwen4</summary>

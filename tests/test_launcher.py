@@ -1025,9 +1025,11 @@ def test_moe_trace_sim_reports_tier_hits(tmp_path):
 
 
 def test_vram_override_warns_about_blackwell_detection():
-    p = gpu_plan(vram_tier="32GB")
+    def broken(cmd):
+        raise OSError("no driver")
+    p = gpu_plan(vram_tier="32GB", smi_runner=broken)
     warns = cl.collect_launch_warnings(p, model=NEMO)
-    assert any("compute-capability detection" in w for w in warns)
+    assert any("compute-capability detection failed" in w for w in warns)
 
 
 def test_child_env_strips_leaked_v21_prefill_vars(monkeypatch):

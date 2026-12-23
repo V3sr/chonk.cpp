@@ -1,5 +1,7 @@
 """Contract tests for the v2.2 launcher options: --preset, opt-in flags and client settings."""
 
+from dataclasses import replace
+import itertools
 import json
 from pathlib import Path
 import struct
@@ -70,7 +72,10 @@ def value(p, flag):
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for key in ("CUDA_VISIBLE_DEVICES", "LLAMA_CHONK_CPU_COLD_MISS", "CHONK_A03_AVX512_COLD"):
+    for key in (
+        "CUDA_VISIBLE_DEVICES", "LLAMA_CHONK_CPU_COLD_MISS", "CHONK_A03_AVX512_COLD", "LLAMA_CHONK_CPU_COLD_Q8_1",
+        "CHONK_COLD_POLICY", "LLAMA_CHONK_ROUTE_BIAS",
+    ):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -199,6 +204,16 @@ def test_vram_override_survives_missing_nvidia_smi():
     assert (p.gpu.compute_cap, p.env["CHONK_PREFILL_Q8_MXFP8_TC"]) == ("override", "0")
 
 
+@pytest.mark.parametrize("override", ({"vram_gib": 24}, {"vram_tier": "24"}))
+def test_dry_run_override_is_not_a_failed_probe(override):
+    p = plan("NemoChonk-95B.gguf", **override)
+    assert cl.plan_to_dict(p)["gpu"]["compute_cap"] == "not probed in dry run"
+    assert p.env["CHONK_PREFILL_Q8_MXFP8_TC"] == "0"
+    warns = cl.collect_launch_warnings(p, model=Path("NemoChonk-95B.gguf"))
+    assert any("not probed in dry run" in w for w in warns)
+    assert not any("detection failed" in w or "nvidia-smi" in w for w in warns)
+
+
 # ---------------------------------------------------------------- the other presets
 
 
@@ -296,10 +311,27 @@ def test_moe_cache_bias_default_and_valid():
     assert any(n.startswith("[chonk] NON-EXACT opt-in: --moe-cache-bias=0.1") for n in p.notes)
 
 
-@pytest.mark.parametrize("bad", (-0.01, 0.26, float("nan"), float("inf")))
+@pytest.mark.parametrize("bad", (-0.01, 0.11, 0.25, float("nan"), float("inf")))
 def test_moe_cache_bias_range(bad):
     with pytest.raises(cl.LaunchConfigError, match="moe-cache-bias"):
         plan("m.gguf", vram_tier="24GB", moe_cache_bias=bad)
+
+
+@pytest.mark.parametrize("kw, policy, expected", [
+    ({"vram_tier": "12GB"}, None, "[chonk] the planned MoE cache is under 12 GiB"),
+    ({"vram_tier": "16GB"}, "balanced", "warning: --moe-cache-bias will have no effect"),
+    ({"vram_tier": "24GB", "cache_mib": 12287}, "balanced", "warning: --moe-cache-bias will have no effect"),
+    ({"vram_tier": "24GB", "cache_mib": 12288}, None, None),
+    ({"vram_tier": "24GB"}, "balanced", "[chonk] CHONK_COLD_POLICY=balanced is set"),
+    ({"vram_tier": "24GB"}, "turbo", None),
+])
+def test_balanced_policy_note(monkeypatch, kw, policy, expected):
+    if policy:
+        monkeypatch.setenv("CHONK_COLD_POLICY", policy)
+    notes = [n for n in plan("m.gguf", moe_cache_bias=0.05, **kw).notes if "CHONK_COLD_POLICY=balanced" in n]
+    assert len(notes) == (expected is not None)
+    assert not expected or notes[0].startswith(expected)
+    assert not any("CHONK_COLD_POLICY" in n for n in plan("m.gguf", **kw).notes)
 
 
 @pytest.mark.parametrize("kw", ({"backend": "vulkan", "vram_tier": "12GB"}, {"vram_tier": "96GB"}))
@@ -313,9 +345,44 @@ def test_moe_cache_bias_needs_cache(kw):
     ("both", {"CHONK_CPU_SPARSE_DOWN", "CHONK_GPU_SPARSE_DOWN"}),
 ])
 def test_sparse_down_relu2(mode, keys):
-    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down=mode)
+    # The GPU path needs prefetch off, and --ludicrous is the flag that turns it off.
+    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down=mode, ludicrous=mode in ("gpu", "both"))
     assert {k for k in p.env if k.endswith("_SPARSE_DOWN")} == keys
     assert any("cold-miss path, which is off" in n for n in p.notes) is (mode in ("cpu", "both"))
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_gpu_sparse_down_never_planned_with_prefetch(tier):
+    planned = rejected = 0
+    for preset, mode, draft, ludicrous in itertools.product(
+            (None, "auto"), cl.SPARSE_DOWN_MODES, (None, Path("mtp.gguf")), (False, True)):
+        kw = dict(vram_tier=tier, preset=preset, sparse_down=mode, draft=draft, ludicrous=ludicrous)
+        try:
+            env = plan("NemoChonk-95B.gguf", **kw).env
+        except cl.LaunchConfigError as exc:
+            assert mode in ("gpu", "both") and not ludicrous
+            assert "prefetch off" in str(exc) and "--sparse-down cpu" in str(exc)
+            rejected += 1
+            continue
+        if env.get("CHONK_GPU_SPARSE_DOWN") == "1":
+            planned += 1
+            assert (env["LLAMA_CHONK_MOE_PREFETCH"], env["LLAMA_NEMOCHONK_MOE_PREFETCH"]) == ("0", "0")
+    assert (planned, rejected) == (8, 8)
+
+
+@pytest.mark.parametrize("key", ("LLAMA_CHONK_MOE_PREFETCH", "LLAMA_NEMOCHONK_MOE_PREFETCH"))
+def test_gpu_sparse_down_rejects_either_prefetch_variable(key):
+    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down="gpu", ludicrous=True)
+    with pytest.raises(cl.LaunchConfigError, match=f"{key}=1"):
+        cl.validate_launch_plan(replace(p, env={**p.env, key: "1"}))
+
+
+@pytest.mark.parametrize("mode", ("cpu", "both"))
+def test_cpu_sparse_down_warns_about_q8_1(monkeypatch, mode):
+    for key in ("LLAMA_CHONK_CPU_COLD_MISS", "CHONK_A03_AVX512_COLD", "LLAMA_CHONK_CPU_COLD_Q8_1"):
+        monkeypatch.setenv(key, "1")
+    p = plan("NemoChonk-95B.gguf", vram_tier="24GB", sparse_down=mode, ludicrous=mode == "both")
+    assert ["LLAMA_CHONK_CPU_COLD_Q8_1=1" in n for n in p.notes if n.startswith("warning")] == [True]
 
 
 def test_sparse_down_cold_miss_enabled(monkeypatch):
@@ -337,6 +404,16 @@ def test_inherited_opt_ins_are_stripped(monkeypatch):
         monkeypatch.setenv(key, "1")
     env = cl._child_env(plan("NemoChonk-95B.gguf", vram_tier="24GB"))
     assert not {"CHONK_CPU_SPARSE_DOWN", "CHONK_GPU_SPARSE_DOWN", "LLAMA_ARG_MOE_CACHE_BIAS"} & set(env)
+
+
+@pytest.mark.parametrize("preset", (None, "auto", "quality"))
+def test_inherited_route_bias_is_stripped(monkeypatch, capsys, preset):
+    monkeypatch.setenv("LLAMA_CHONK_ROUTE_BIAS", "0.05")
+    assert "LLAMA_CHONK_ROUTE_BIAS" not in cl._child_env(plan("NemoChonk-95B.gguf", vram_tier="24GB", preset=preset))
+    assert "LLAMA_CHONK_ROUTE_BIAS" in capsys.readouterr().err
+    if preset != "quality":
+        biased = plan("NemoChonk-95B.gguf", vram_tier="24GB", preset=preset, moe_cache_bias=0.05)
+        assert cl._child_env(biased)["LLAMA_CHONK_ROUTE_BIAS"] == "0.05"
 
 
 # ---------------------------------------------------------------- command line

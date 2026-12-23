@@ -55,9 +55,15 @@ PRESETS: tuple[str, ...] = ("auto", "speed", "quality", "low-ram", "long-ctx")
 SPARSE_DOWN_MODES: tuple[str, ...] = ("off", "cpu", "gpu", "both")
 CLIENTS: tuple[str, ...] = ("openwebui", "cline", "claude-code", "openai")
 
-MOE_CACHE_BIAS_MAX = 0.25
-# The engine clamps a larger --moe-cache-bias to this value.
-MOE_CACHE_BIAS_ENGINE_CAP = 0.10
+# Same limit as the engine (beta_max in chonk-route-swap.h), so a plan never records a value that is not applied.
+MOE_CACHE_BIAS_MAX = 0.10
+# CHONK_COLD_POLICY=balanced sets the bias to 0 when the MoE cache on a GPU is smaller than this.
+BALANCED_BIAS_MIN_CACHE_MIB = 12 * 1024
+
+PREFETCH_ENV_VARS: tuple[str, ...] = ("LLAMA_CHONK_MOE_PREFETCH", "LLAMA_NEMOCHONK_MOE_PREFETCH")
+
+# GpuInfo.compute_cap when a dry run overrides the VRAM size. "override" means that the probe failed.
+COMPUTE_CAP_NOT_PROBED = "not probed in dry run"
 
 # Rejected or drifting knobs from v1/v2 ablations that must NEVER be enabled.
 REJECTED_ENV_VARS: tuple[str, ...] = (
@@ -459,10 +465,13 @@ def _override_compute_cap(
     """Compute capability of the real GPU when only its VRAM size is overridden, or "override" if unknown.
 
     A VRAM override says nothing about the architecture, so Blackwell prefill must survive it.
+    A dry run never spawns nvidia-smi and returns COMPUTE_CAP_NOT_PROBED instead.
     """
     if backend == "vulkan":
         return "vulkan"
-    if (dry_run and smi_runner is None) or str(gpu_index) in ("", "-1"):
+    if dry_run and smi_runner is None:
+        return COMPUTE_CAP_NOT_PROBED
+    if str(gpu_index) in ("", "-1"):
         return "override"
     try:
         return _query_nvidia_smi(gpu_index, smi_runner).compute_cap
@@ -1226,7 +1235,7 @@ def build_server_cmd(
     spec_type: str | None = None,
 ) -> list[str]:
     if not 0.0 <= moe_cache_bias <= MOE_CACHE_BIAS_MAX:
-        raise LaunchConfigError(f"--moe-cache-bias must be in 0.0..{MOE_CACHE_BIAS_MAX}, got {moe_cache_bias}")
+        raise LaunchConfigError(f"--moe-cache-bias must be in 0.0..{MOE_CACHE_BIAS_MAX:.2f}, got {moe_cache_bias}")
     if moe_cache_bias > 0 and not profile.use_cmoe:
         raise LaunchConfigError("--moe-cache-bias requires the CUDA MoE cache (not Vulkan or 96GB resident VRAM)")
     if not math.isfinite(temp) or temp < 0:
@@ -1354,7 +1363,8 @@ def _child_env(plan: LaunchPlan) -> dict[str, str]:
         blocked.add("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
     if "--ludicrous" not in plan.cmd:
         blocked.add("CHONK_COLD_TAIL_THRESH")
-    if plan.preset == "quality":
+    if "--moe-cache-bias" not in plan.cmd:
+        # The engine falls back to this variable, which would make an exact launch non-exact.
         blocked.add("LLAMA_CHONK_ROUTE_BIAS")
     stripped = sorted(blocked.intersection(env))
     for key in stripped:
@@ -1378,6 +1388,16 @@ def validate_launch_plan(plan: LaunchPlan) -> None:
     for flag in REJECTED_CLI_FLAGS:
         if flag in plan.cmd:
             raise LaunchConfigError(f"rejected CLI flag {flag!r} must stay OFF")
+
+    if plan.env.get("CHONK_GPU_SPARSE_DOWN") == "1":
+        prefetch = [k for k in PREFETCH_ENV_VARS if plan.env.get(k) == "1"]
+        if prefetch:
+            raise LaunchConfigError(
+                "--sparse-down gpu and both require MoE prefetch off, but this plan sets "
+                f"{' and '.join(f'{k}=1' for k in prefetch)}, so the engine would silently stay dense. "
+                "Use --sparse-down cpu, add --ludicrous (NON-EXACT, turns prefetch off), or start llama-server "
+                f"directly with {' and '.join(f'{k}=0' for k in PREFETCH_ENV_VARS)}."
+            )
 
     has_draft = _has_speculation(plan.cmd, plan.env)
     if "--spec-type" in plan.cmd:
@@ -1509,11 +1529,42 @@ def plan_sparse_down(mode: str, *, backend: str, activation: str) -> tuple[dict[
                 f"warning: --sparse-down {mode}: the CPU kernel runs in the AVX-512 cold-miss path, which is off. "
                 f"Set {' and '.join(f'{k}=1' for k in missing)}, or the engine stays on the dense path."
             )
+        if os.environ.get("LLAMA_CHONK_CPU_COLD_Q8_1") == "1":
+            notes.append(
+                f"warning: --sparse-down {mode}: LLAMA_CHONK_CPU_COLD_Q8_1=1 turns off the FP32 cold path that the CPU "
+                "kernel needs, so the engine stays dense. Unset it."
+            )
         notes.append("[chonk] --sparse-down cpu needs MXFP4 experts; with other quants the engine stays dense.")
     if mode in ("gpu", "both"):
         env["CHONK_GPU_SPARSE_DOWN"] = "1"
         notes.append("[chonk] --sparse-down gpu needs an engine build that reads CHONK_GPU_SPARSE_DOWN; others ignore it.")
     return env, notes
+
+
+def balanced_bias_note(profile: TierProfile, cache_mib: int) -> str | None:
+    """Explain when CHONK_COLD_POLICY=balanced turns --moe-cache-bias off, or None if that cannot matter."""
+    if cache_mib > 0:
+        small = cache_mib < BALANCED_BIAS_MIN_CACHE_MIB
+    else:
+        # The engine sizes the cache at load. A 16 GB card has no room for 12 GiB next to the dense weights and KV.
+        small = profile.vram_gib <= 16.5
+    balanced = os.environ.get("CHONK_COLD_POLICY") == "balanced"
+    if small and balanced:
+        return (
+            "warning: --moe-cache-bias will have no effect: CHONK_COLD_POLICY=balanced disables it below 12 GiB "
+            "of MoE cache, and this plan is under 12 GiB. Unset CHONK_COLD_POLICY to use the bias."
+        )
+    if small:
+        return (
+            "[chonk] the planned MoE cache is under 12 GiB. CHONK_COLD_POLICY=balanced disables --moe-cache-bias "
+            "at that size, so leave it unset."
+        )
+    if balanced:
+        return (
+            "[chonk] CHONK_COLD_POLICY=balanced is set. It disables --moe-cache-bias if the MoE cache "
+            "ends up under 12 GiB."
+        )
+    return None
 
 
 def create_launch_plan(
@@ -1698,8 +1749,9 @@ def create_launch_plan(
             f"[chonk] NON-EXACT opt-in: --moe-cache-bias={moe_cache_bias:g} may route to cached experts "
             "instead of the exact top choice, so output can differ. Needs a v2.2 engine."
         )
-        if moe_cache_bias > MOE_CACHE_BIAS_ENGINE_CAP:
-            notes.append(f"[chonk] the engine caps --moe-cache-bias at {MOE_CACHE_BIAS_ENGINE_CAP:g}")
+        balanced_note = balanced_bias_note(profile, cache_mib)
+        if balanced_note:
+            notes.append(balanced_note)
         if disk_stream:
             notes.append("warning: --moe-cache-bias has no effect with disk streaming, routing stays exact")
     rejected_off = {k: "OFF" for k in (*REJECTED_ENV_VARS, *REJECTED_CLI_FLAGS)}
@@ -2003,6 +2055,14 @@ def collect_launch_warnings(
             "MXFP8/BF16 prefill defaults stay off (exact Q8_0 path used instead). Check that nvidia-smi works "
             "on RTX 50-series GPUs to auto-enable Blackwell prefill acceleration."
         )
+    elif (
+        plan.backend == "cuda" and plan.model_family == "nemochonk"
+        and plan.gpu.compute_cap == COMPUTE_CAP_NOT_PROBED
+    ):
+        warnings.append(
+            f"[chonk] GPU compute capability {COMPUTE_CAP_NOT_PROBED}. On an RTX 50-series GPU, a real launch "
+            "also turns on MXFP8/BF16 prefill."
+        )
 
     hinted = any("--mmproj-on-demand" in note for note in plan.notes)
     if mmproj is not None and not no_mmproj_offload and not hinted and plan.profile.tier in ("8GB", "10GB", "12GB", "16GB", "24GB", "32GB", "48GB"):
@@ -2158,13 +2218,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--moe-cache-bias", type=float, default=0.0, metavar="F",
         help=(
-            f"NON-EXACT opt-in: prefer cached experts when router scores are within F (0.0..{MOE_CACHE_BIAS_MAX}; "
-            f"the engine caps it at {MOE_CACHE_BIAS_ENGINE_CAP}). Needs a v2.2 engine. Default: 0 (off, exact)"
+            f"NON-EXACT opt-in: prefer cached experts when router scores are within F (0.0..{MOE_CACHE_BIAS_MAX:.2f}). "
+            "Needs a v2.2 engine. Default: 0 (off, exact)"
         ),
     )
     p.add_argument(
         "--sparse-down", choices=SPARSE_DOWN_MODES, default="off",
-        help="Opt in to skipping exact zeros in ffn_down of ReLU^2 experts (NemoChonk). Same output. Default: off",
+        help=(
+            "Opt in to skipping exact zeros in ffn_down of ReLU^2 experts (NemoChonk). Same output. "
+            "gpu and both need MoE prefetch off, which NemoChonk turns on by default. Default: off"
+        ),
     )
     p.add_argument("--jinja", action="store_true", help="Pass --jinja chat template flag")
     p.add_argument(
