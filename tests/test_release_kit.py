@@ -30,7 +30,7 @@ BUILD_LINUX_SH = ROOT / "scripts" / "build_linux_cuda.sh"
 ROADMAP_DOC = ROOT / "docs" / "V2_RELEASE_ROADMAP.md"
 LINUX_DOC = ROOT / "docs" / "LINUX.md"
 
-# Patches that were folded into patches/chonk-v2.1.patch. Nothing may refer to them again.
+# Patches that were folded into patches/chonk-v2.2.patch. Nothing may refer to them again.
 RETIRED_PATCHES = (
     "release_bundle/chonk-v1.1.patch",
     "patches/chonk-v2-broadening.patch",
@@ -40,6 +40,7 @@ RETIRED_PATCHES = (
     "patches/chonk-v2.0.2-fixes.patch",
     "patches/chonk-v2.0-mmproj-on-demand.patch",
     "patches/nemochonk-sparse-fattn.patch",
+    "patches/chonk-v2.1.patch",
 )
 
 
@@ -116,9 +117,9 @@ def test_release_workflow_yaml_and_schema() -> None:
 
     assert "git -C llama_src rev-parse HEAD" in step_runs
     assert "git -C llama_src apply --whitespace=error --check" in step_runs
-    assert set(re.findall(r"[\w./-]+\.patch\b", raw)) == {"patches/chonk-v2.1.patch", "/patches/chonk-v2.1.patch"}
+    assert set(re.findall(r"[\w./-]+\.patch\b", raw)) == {"patches/chonk-v2.2.patch", "/patches/chonk-v2.2.patch"}
     cache_keys = [s["with"]["key"] for s in build_steps if s.get("uses", "").startswith("actions/cache@")]
-    assert any("hashFiles('patches/chonk-v2.1.patch')" in key for key in cache_keys)
+    assert any("hashFiles('patches/chonk-v2.2.patch')" in key for key in cache_keys)
     assert "-DGGML_VULKAN=ON" in step_runs
     assert "LLAMA_NEMOCHONK_GDP3=0" in step_runs
     assert any(u.startswith("actions/cache@") for u in step_uses)
@@ -421,12 +422,12 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
 
 def test_release_workflow_engine_p0_p1_gates() -> None:
     """Verify the engine patch, commit pin, sm_120a TC, NCCL off, --threads 0, licenses and bundle info."""
-    patch_file = ROOT / "patches" / "chonk-v2.1.patch"
+    patch_file = ROOT / "patches" / "chonk-v2.2.patch"
     assert patch_file.is_file() and patch_file.stat().st_size > 1_000_000
 
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
-    assert data["env"]["CHONK_ENGINE_COMMIT"] == "6ad92682ab9fe8837d9d14f87e28de585bf8d00d"
+    assert data["env"]["CHONK_ENGINE_COMMIT"] == "27294394440d4a0d3b90b01cd592a6efb2e053d5"
     for legacy in ("use_v2_0", "apply_v2", "v1.1"):
         assert legacy not in raw, f"Legacy build mode left in the release workflow: {legacy}"
 
@@ -444,12 +445,12 @@ def test_release_workflow_engine_p0_p1_gates() -> None:
     assert 'cp llama_src/LICENSE "${STAGE}/LICENSE-llama.cpp.txt"' in linux_pkg
     assert 'Copy-Item "LICENSE" (Join-Path $stage "LICENSE") -Force' in win_pkg
     assert 'Copy-Item "llama_src\\LICENSE" (Join-Path $stage "LICENSE-llama.cpp.txt") -Force' in win_pkg
-    assert "engine_commit=${CHONK_ENGINE_COMMIT}\nengine_v2_1_commit=${CHONK_ENGINE_COMMIT}\n" in linux_pkg
-    assert "engine_commit=$env:CHONK_ENGINE_COMMIT\nengine_v2_1_commit=$env:CHONK_ENGINE_COMMIT\n" in win_pkg
-    assert "sha256sum patches/chonk-v2.1.patch" in linux_pkg
-    assert "chonk_v2_1_sha256=${V21_SHA256}\nEOF\n" in linux_pkg
-    assert 'Get-FileHash -Algorithm SHA256 "patches/chonk-v2.1.patch"' in win_pkg
-    assert 'chonk_v2_1_sha256=$v21Sha256\n"@' in win_pkg
+    assert "engine_commit=${CHONK_ENGINE_COMMIT}\nengine_v2_2_commit=${CHONK_ENGINE_COMMIT}\n" in linux_pkg
+    assert "engine_commit=$env:CHONK_ENGINE_COMMIT\nengine_v2_2_commit=$env:CHONK_ENGINE_COMMIT\n" in win_pkg
+    assert "sha256sum patches/chonk-v2.2.patch" in linux_pkg
+    assert "chonk_v2_2_sha256=${V22_SHA256}\nEOF\n" in linux_pkg
+    assert 'Get-FileHash -Algorithm SHA256 "patches/chonk-v2.2.patch"' in win_pkg
+    assert 'chonk_v2_2_sha256=$v22Sha256\n"@' in win_pkg
     assert "python3 scripts/verify_linux_bundle_isa.py" in linux_pkg
     assert "python scripts/verify_windows_bundle_dlls.py" in win_pkg
 
@@ -469,10 +470,10 @@ def test_retired_patches_are_gone() -> None:
         for rel in RETIRED_PATCHES:
             assert Path(rel).name not in text, f"{path.name} still names {rel}"
     for path in (LINUX_DOC, ROADMAP_DOC):
-        assert "patches/chonk-v2.1.patch" in path.read_text(encoding="utf-8")
+        assert "patches/chonk-v2.2.patch" in path.read_text(encoding="utf-8")
 
 
 def test_readme_does_not_link_retired_patches() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert not [rel for rel in RETIRED_PATCHES if rel in readme]
-    assert "patches/chonk-v2.1.patch" in readme
+    assert "patches/chonk-v2.2.patch" in readme

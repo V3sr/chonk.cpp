@@ -11,7 +11,7 @@ You need git, CMake 3.21+, a C++ compiler and the CUDA toolkit (12.4 or newer, 1
 The script:
 
 1. Fetches llama.cpp at the pinned base commit (`80ca635e13fe0baadbb82861e5937b0400ce7ba2`) into `llama_src/` and checks the SHA.
-2. Applies [`patches/chonk-v2.1.patch`](../patches/chonk-v2.1.patch), which contains the whole chonk engine. Re-running is safe: an already applied patch is skipped. A source tree patched by an older chonk.cpp release is rejected, so delete `llama_src` once when you upgrade.
+2. Applies [`patches/chonk-v2.2.patch`](../patches/chonk-v2.2.patch), which contains the whole chonk engine. Re-running is safe: an already applied patch is skipped. A source tree patched by an older chonk.cpp release is rejected, so delete `llama_src` once when you upgrade.
 3. Builds `llama-server`, `llama-cli` and `llama-perplexity` for the compute capability `nvidia-smi` reports (for example `86` on an RTX 3090).
 
 Options:
@@ -20,8 +20,8 @@ Options:
 | --- | --- |
 | `--cuda-archs all` | Build the release arch set `75;80;86;89;120a-real` |
 | `--cuda-archs "86;89"` | Build an explicit CMake arch list |
-| `--v1.2`, `--v2` | Deprecated. Same as `--v2.1`, with a warning |
-| `--v2.0`, `--v2.1`, `--low-ram` | Accepted so older commands keep working. Every build already uses the v2.1 engine |
+| `--v1.2`, `--v2` | Deprecated. Same as `--v2.2`, with a warning |
+| `--v2.0`, `--v2.1`, `--v2.2`, `--low-ram` | Accepted so older commands keep working. Every build already uses the v2.2 engine |
 | `--no-fetch` | Build an existing `--src` tree as-is |
 | `--vulkan` | Build the Vulkan backend instead of CUDA |
 | `--bundle-cuda-libs` | Copy cudart, cuBLAS and NCCL next to the binaries, for hosts with only the driver |
@@ -68,7 +68,7 @@ The MoE experts (46,512 MiB for Q8_0-MXFP4) are pinned in system RAM, so 64 GB o
 
 ## Less RAM than the model
 
-The default launch reads the whole model into RAM. A host with less RAM has two other modes. Both need the CUDA backend and a v2.1 or newer engine. The v2.1 engine patch contains the support, so the prebuilt binaries work and no extra build flag is needed. Older engines ignore both settings. Pass one of the two flags: the launcher rejects both together.
+The default launch reads the whole model into RAM. A host with less RAM has two other modes. Both need the CUDA backend and a v2.1 or newer engine. The engine patch contains the support, so the prebuilt binaries work and no extra build flag is needed. Older engines ignore both settings. Pass one of the two flags: the launcher rejects both together.
 
 | Launcher flag | Use it when | What runs |
 | --- | --- | --- |

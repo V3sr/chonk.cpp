@@ -6,17 +6,17 @@ Run NemoChonk 95B on one 12 to 32 GB NVIDIA GPU. chonk.cpp keeps hot experts in 
 
 ## Quickstart
 
-Install [v2.1.0](https://github.com/V3sr/chonk.cpp/releases/tag/v2.1.0) with 64-bit Python 3.10+, a CUDA-compatible NVIDIA driver and an x86-64 CPU with AVX2, FMA, F16C and BMI2.
+Install [v2.2.0](https://github.com/V3sr/chonk.cpp/releases/tag/v2.2.0) with 64-bit Python 3.10+, a CUDA-compatible NVIDIA driver and an x86-64 CPU with AVX2, FMA, F16C and BMI2.
 
 **Windows PowerShell**
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.1.0/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
-powershell -NoProfile -File install.ps1 -Version v2.1.0 -Backend cuda
+Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.2.0/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
+powershell -NoProfile -File install.ps1 -Version v2.2.0 -Backend cuda
 ```
 **Linux Bash**
 ```bash
-curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.1.0/scripts/install.sh &&
-bash install.sh --version v2.1.0 --backend cuda
+curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.2.0/scripts/install.sh &&
+bash install.sh --version v2.2.0 --backend cuda
 ```
 
 Save the [Q8_0 target](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf) and [MTP draft](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf) together outside the install folder. If you used the installer, open a new terminal in the model folder and start the server.
@@ -82,13 +82,23 @@ On a Windows RTX 3090, both servers returned HTTP 200. We checked status only an
 
 </details>
 
+## What's New in v2.2
+
+- **`--preset auto`:** Picks the context, batch size and VRAM headroom for 8 to 32 GB cards and 7 MoE model families. The plans are checked by dry run, not timed on every card.
+- **Incremental SSE chat streaming:** The server parses only the new text instead of the whole reply for each token. In a CPU benchmark of an 8,192-token Qwen4 reply, parsing took 2.05 ms instead of 2,774 ms (1,353x less). This is parser time, not decode speed.
+- **Experimental opt-ins, off by default:** `--moe-cache-bias` prefers cached experts when router scores are close (NON-EXACT). `--sparse-down cpu|gpu|both` skips exact zeros in ReLU^2 experts such as NemoChonk. The GPU mode needs MoE prefetch off, and the server log says whether it is active. In RTX 3090 release-candidate tests, the bias and the GPU mode were slower than the default in most runs and changed the greedy output.
+- **Client setup:** `--print-client-config` prints settings for Open WebUI, Cline, Claude Code and OpenAI clients. See [docs/CLIENTS.md](docs/CLIENTS.md).
+- **Still one engine patch:** [patches/chonk-v2.2.patch](patches/chonk-v2.2.patch) replaces the v2.1 patch over the same pinned `llama.cpp` `80ca635e`.
+
+The speed tables below predate v2.2.
+
 ## What's New in v2.1
 
 - **Single-sweep long-context prefill (`12,809 tok/s` PP32K on RTX 5090, `3,912 tok/s` on RTX 3090):** Layer-major grouped sweep, 2nd-stream ping-pong `gdp3_v2` overlap, 4x faster BF16 Tensor Core `lightning_indexer`, and Blackwell `cublasLt` MXFP8 (`0.000001` WT2 mean KLD; `10,644 tok/s` pure exact `Q8_0` without MXFP8).
 - **Low-RAM and high-context modes:** Built-in `--pin-experts` and `--disk-stream` ([#10](https://github.com/V3sr/chonk.cpp/pull/10)), automatic `-ub` scaling at 128K to 1M context ([#17](https://github.com/V3sr/chonk.cpp/issues/17)), `--mmproj-on-demand` ([#13](https://github.com/V3sr/chonk.cpp/pull/13)), and sparse attention cap ([#14](https://github.com/V3sr/chonk.cpp/pull/14)).
 - **Broadened GPU and serving stack:** Added `sm_80` (A100, Discussion #18) to prebuilt CUDA releases, `812.0 tok/s` C32 aggregate and `764.6 tok/s` code-edit decode on RTX 5090, and bit-exact CPU runtime speedups (top-k prefilter, sliding >64K n-gram index, faster host cache planning).
 - **Hardening and diagnostics:** Mandatory 2-line `[chonk]` startup diagnostic banner, Draft-VRAM `ctx_other` fit fix, and defensive CUDA graph and host-range guards (`GGML_CUDA_GRAPH_VERIFY=1`).
-- **Single consolidated engine patch:** Collapsed the multi-file patch stack into one [patches/chonk-v2.1.patch](patches/chonk-v2.1.patch) over pinned `llama.cpp` `80ca635e`.
+- **Single consolidated engine patch:** Collapsed the multi-file patch stack into one patch over pinned `llama.cpp` `80ca635e`.
 
 ## GPUs & Speed
 Budget about 64 GB of system RAM for Q8_0 or Q6_K, 48 GB for Compact H128-IQ3_S and 32 GB for Qwen4-35B-A3B.
@@ -178,7 +188,7 @@ llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --ple Qwen4-35B-A3B-
 </details>
 <details><summary>Implementation, source builds and receipts</summary>
 
-See [csrc/](csrc/) for the C++ and CUDA code that caches experts, selects graphs, saves GDP3 snapshots and runs greedy decode. You can run [the host self-test](csrc/chonk_selftest.cpp) with a C++17 compiler, no weights or GPU required. The single consolidated patch [patches/chonk-v2.1.patch](patches/chonk-v2.1.patch) applies cleanly onto pinned llama.cpp `80ca635e13fe0baadbb82861e5937b0400ce7ba2` (built on v2.0 engine base `2f2ac13f27b785c79689b4f5bd628d173b51230e` plus v2.1 prefill, sparse attention backport of [ggml-org/llama.cpp#35176](https://github.com/ggml-org/llama.cpp/pull/35176), `--mmproj-on-demand`, and low-RAM support). For Linux CUDA, run `bash scripts/build_linux_cuda.sh --v2.1 --portable` in the tagged checkout. See [benchmarks and Windows checks](docs/BENCHMARKS.md) and [archived receipts](docs/receipts/).
+See [csrc/](csrc/) for the C++ and CUDA code that caches experts, selects graphs, saves GDP3 snapshots and runs greedy decode. You can run [the host self-test](csrc/chonk_selftest.cpp) with a C++17 compiler, no weights or GPU required. The single consolidated patch [patches/chonk-v2.2.patch](patches/chonk-v2.2.patch) applies cleanly onto pinned llama.cpp `80ca635e13fe0baadbb82861e5937b0400ce7ba2` (built on v2.0 engine base `2f2ac13f27b785c79689b4f5bd628d173b51230e` plus v2.1 prefill, sparse attention backport of [ggml-org/llama.cpp#35176](https://github.com/ggml-org/llama.cpp/pull/35176), `--mmproj-on-demand`, low-RAM support, and the v2.2 opt-in kernels and incremental chat parser). For Linux CUDA, run `bash scripts/build_linux_cuda.sh --v2.2 --portable` in the tagged checkout. See [benchmarks and Windows checks](docs/BENCHMARKS.md) and [archived receipts](docs/receipts/).
 
 </details>
 
