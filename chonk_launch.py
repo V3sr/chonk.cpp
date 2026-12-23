@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Cross-platform launcher for chonk.cpp (Linux & Windows, multi-GPU VRAM tiers).
 
-Supports all 6 NVIDIA CUDA VRAM tiers (12GB, 16GB, 24GB, 32GB, 48GB, 96GB) plus
+Supports 8 NVIDIA CUDA VRAM tiers (8GB, 10GB, 12GB, 16GB, 24GB, 32GB, 48GB, 96GB) plus
 AMD 12GB Vulkan (`--backend vulkan`), auto-detecting OS (measured Linux `-fitt` vs
 Windows WDDM), GPU VRAM (`nvidia-smi` or `--vram-gib`), and MoE model family
 (`nemochonk`, `qwen4-moe`, `deepseek-moe`, `mixtral`, `generic`).
+
+`--preset auto` adds per-model tuning on top (see `MODEL_VARIANTS`). Without `--preset`
+the launch plan is the same as in v2.1.
 
 All rejected/drifting knobs (`--suffix-cache`, `v2_d1/d2/d3/e1/k1/k2`,
 `LLAMA_MMVQ_MXFP4_REUSE=1`, `--moe-cache-cpu-share > 0` during drafting) are
@@ -36,6 +39,8 @@ MODEL_FAMILIES: tuple[str, ...] = (
 )
 
 VRAM_TIERS: tuple[str, ...] = (
+    "8GB",
+    "10GB",
     "12GB",
     "16GB",
     "24GB",
@@ -46,6 +51,13 @@ VRAM_TIERS: tuple[str, ...] = (
 
 BACKENDS: tuple[str, ...] = ("cuda", "vulkan")
 OS_CHOICES: tuple[str, ...] = ("linux", "windows")
+PRESETS: tuple[str, ...] = ("auto", "speed", "quality", "low-ram", "long-ctx")
+SPARSE_DOWN_MODES: tuple[str, ...] = ("off", "cpu", "gpu", "both")
+CLIENTS: tuple[str, ...] = ("openwebui", "cline", "claude-code", "openai")
+
+MOE_CACHE_BIAS_MAX = 0.25
+# The engine clamps a larger --moe-cache-bias to this value.
+MOE_CACHE_BIAS_ENGINE_CAP = 0.10
 
 # Rejected or drifting knobs from v1/v2 ablations that must NEVER be enabled.
 REJECTED_ENV_VARS: tuple[str, ...] = (
@@ -104,6 +116,10 @@ PERF_ENV_VARS = (
     "CHONK_PP_LAYER_MAJOR",
     "CHONK_PREFILL_Q8_INT8_TC",
     "CHONK_MMQ_Q8_0_FAST_PREFILL",
+    # Owned by --sparse-down and --moe-cache-bias, which are opt-in on the command line only.
+    "CHONK_CPU_SPARSE_DOWN",
+    "CHONK_GPU_SPARSE_DOWN",
+    "LLAMA_ARG_MOE_CACHE_BIAS",
 )
 
 REJECTED_CLI_FLAGS: tuple[str, ...] = (
@@ -158,6 +174,9 @@ class LaunchPlan:
     env: dict[str, str]
     cmd: list[str]
     rejected_knobs_off: dict[str, str]
+    preset: str | None = None
+    model_variant: str | None = None
+    notes: tuple[str, ...] = ()
 
 
 def detect_os(override: str = "auto") -> str:
@@ -408,6 +427,49 @@ def parse_nvidia_smi_line(line: str, *, source: str = "nvidia-smi") -> GpuInfo:
     )
 
 
+def _query_nvidia_smi(gpu_index: int | str, smi_runner: Callable[[list[str]], str] | None) -> GpuInfo:
+    cmd = [
+        "nvidia-smi",
+        f"--id={gpu_index}",
+        "--query-gpu=name,compute_cap,memory.total",
+        "--format=csv,noheader,nounits",
+    ]
+    if smi_runner is not None:
+        return parse_nvidia_smi_line(smi_runner(cmd), source="nvidia-smi")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10)
+    except OSError as exc:
+        raise LaunchConfigError(
+            f"nvidia-smi unavailable ({exc}); pass --vram-gib or --vram-tier"
+        ) from exc
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise LaunchConfigError(
+            f"nvidia-smi failed (rc={proc.returncode}): {proc.stderr.strip()}; pass --vram-gib or --vram-tier"
+        )
+    return parse_nvidia_smi_line(proc.stdout, source="nvidia-smi")
+
+
+def _override_compute_cap(
+    *,
+    backend: str,
+    gpu_index: int | str,
+    dry_run: bool,
+    smi_runner: Callable[[list[str]], str] | None,
+) -> str:
+    """Compute capability of the real GPU when only its VRAM size is overridden, or "override" if unknown.
+
+    A VRAM override says nothing about the architecture, so Blackwell prefill must survive it.
+    """
+    if backend == "vulkan":
+        return "vulkan"
+    if (dry_run and smi_runner is None) or str(gpu_index) in ("", "-1"):
+        return "override"
+    try:
+        return _query_nvidia_smi(gpu_index, smi_runner).compute_cap
+    except Exception:  # noqa: BLE001 - best effort, the override must also work without nvidia-smi
+        return "override"
+
+
 def detect_gpu(
     *,
     backend: str,
@@ -420,21 +482,23 @@ def detect_gpu(
     if vram_gib is not None:
         if vram_gib <= 0:
             raise LaunchConfigError(f"--vram-gib must be > 0, got {vram_gib}")
+        cap = _override_compute_cap(backend=backend, gpu_index=gpu_index, dry_run=dry_run, smi_runner=smi_runner)
         return GpuInfo(
             name=f"Override-{vram_gib:g}GiB ({backend})",
             vram_mib=round(float(vram_gib) * 1024.0, 2),
-            compute_cap="vulkan" if backend == "vulkan" else "override",
-            sm_arch="vulkan" if backend == "vulkan" else "override",
+            compute_cap=cap,
+            sm_arch=normalize_sm_arch(cap),
             source="cli:--vram-gib",
         )
 
     if vram_tier.lower() != "auto":
         tier_gib = tier_to_nominal_gib(vram_tier)
+        cap = _override_compute_cap(backend=backend, gpu_index=gpu_index, dry_run=dry_run, smi_runner=smi_runner)
         return GpuInfo(
-            name=f"Override-{vram_tier.upper()} ({backend})",
+            name=f"Override-{normalize_vram_tier(vram_tier)} ({backend})",
             vram_mib=round(tier_gib * 1024.0, 2),
-            compute_cap="vulkan" if backend == "vulkan" else "override",
-            sm_arch="vulkan" if backend == "vulkan" else "override",
+            compute_cap=cap,
+            sm_arch=normalize_sm_arch(cap),
             source="cli:--vram-tier",
         )
 
@@ -459,32 +523,20 @@ def detect_gpu(
 
     if str(gpu_index) in ("", "-1"):
         raise LaunchConfigError("CUDA_VISIBLE_DEVICES selects no GPU. Set --gpu-index or select a visible GPU.")
-    cmd = [
-        "nvidia-smi",
-        f"--id={gpu_index}",
-        "--query-gpu=name,compute_cap,memory.total",
-        "--format=csv,noheader,nounits",
-    ]
-    if smi_runner is not None:
-        out = smi_runner(cmd)
-    else:
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10)
-        except OSError as exc:
-            raise LaunchConfigError(
-                f"nvidia-smi unavailable ({exc}); pass --vram-gib or --vram-tier"
-            ) from exc
-        if proc.returncode != 0 or not proc.stdout.strip():
-            raise LaunchConfigError(
-                f"nvidia-smi failed (rc={proc.returncode}): {proc.stderr.strip()}; pass --vram-gib or --vram-tier"
-            )
-        out = proc.stdout
-    return parse_nvidia_smi_line(out, source="nvidia-smi")
+    return _query_nvidia_smi(gpu_index, smi_runner)
+
+
+def normalize_vram_tier(tier: str) -> str:
+    """Accept "24", "24gb" and "24GB" for the same tier."""
+    norm = tier.strip().upper()
+    return f"{norm}GB" if norm.isdigit() else norm
 
 
 def tier_to_nominal_gib(tier: str) -> float:
-    norm = tier.strip().upper()
+    norm = normalize_vram_tier(tier)
     mapping = {
+        "8GB": 8.0,
+        "10GB": 10.0,
         "12GB": 12.0,
         "16GB": 16.0,
         "24GB": 24.0,
@@ -497,12 +549,17 @@ def tier_to_nominal_gib(tier: str) -> float:
     return mapping[norm]
 
 
-def classify_vram_tier(vram_gib: float, override_tier: str = "auto") -> str:
+def classify_vram_tier(vram_gib: float, override_tier: str = "auto", *, small_tiers: bool = False) -> str:
+    """Map VRAM to a tier. Cards under 12 GB get their own tier only with ``small_tiers`` (set by --preset)."""
     if override_tier.lower() != "auto":
-        norm = override_tier.strip().upper()
+        norm = normalize_vram_tier(override_tier)
         if norm not in VRAM_TIERS:
             raise LaunchConfigError(f"invalid --vram-tier '{override_tier}'; expected one of {VRAM_TIERS}")
         return norm
+    if small_tiers and vram_gib <= 9.0:
+        return "8GB"
+    if small_tiers and vram_gib <= 11.5:
+        return "10GB"
     if vram_gib <= 14.0:
         return "12GB"
     if vram_gib <= 20.0:
@@ -665,6 +722,8 @@ def read_gguf_expert_bytes(model_path: str | Path) -> int | None:
 def detect_model_family(model_path: str | Path, override: str = "auto") -> str:
     norm = override.strip().lower()
     if norm != "auto":
+        if norm in _VARIANTS_BY_NAME:
+            return _VARIANTS_BY_NAME[norm].family
         if norm not in MODEL_FAMILIES:
             raise LaunchConfigError(f"unsupported --model-family '{override}'; expected auto|{ '|'.join(MODEL_FAMILIES) }")
         return norm
@@ -688,6 +747,128 @@ def detect_model_family(model_path: str | Path, override: str = "auto") -> str:
     return "generic"
 
 
+@dataclass(frozen=True)
+class ModelVariant:
+    """One model that --preset tunes for, matched on GGUF architecture plus general.name or the filename."""
+
+    name: str
+    family: str  # one of MODEL_FAMILIES, which selects the env and draft stack
+    archs: tuple[str, ...]
+    pattern: str
+    activation: str  # expert FFN activation in the engine: relu2 | silu | gelu
+    # Models around 30B have small dense weights, which leaves VRAM for more context.
+    compact: bool = False
+    has_mtp: bool = True
+
+
+_QWEN_MOE_ARCHS = ("qwen4exp", "qwen4moe", "qwen35moe", "qwen3next", "qwen3moe")
+_DEEPSEEK_ARCHS = ("deepseek2", "deepseek3", "deepseek32", "deepseek4", "deepseek41")
+_NEMOTRON_ARCHS = ("nemotron_h_moe", "nemotron_h")
+
+# First match wins, so names that are also part of another model's name come first.
+MODEL_VARIANTS: tuple[ModelVariant, ...] = (
+    ModelVariant("nemochonk-95b", "nemochonk", ("nemochonk", "nemotron_h_moe"), r"nemochonk|95b-a7b", "relu2"),
+    ModelVariant("ornith-1.5", "qwen4-moe", ("ornith", *_QWEN_MOE_ARCHS), r"ornith", "silu", compact=True),
+    ModelVariant("cascade-3-30b-a3b", "generic", _NEMOTRON_ARCHS, r"cascade-?3", "relu2", compact=True),
+    ModelVariant("qwen4-35b-a3b", "qwen4-moe", _QWEN_MOE_ARCHS, r"qwen-?4.*35b", "silu", compact=True),
+    ModelVariant("qwen3-30b-a3b", "qwen4-moe", ("qwen3moe",), r"qwen-?3-.*30b-a3b", "silu", compact=True, has_mtp=False),
+    ModelVariant("gemma-4-26b-a4b", "generic", ("gemma4",), r"gemma-?4.*26b", "gelu", compact=True),
+    ModelVariant("deepseek-v4.1-flash", "deepseek-moe", _DEEPSEEK_ARCHS, r"deepseek-?v?4[.-]?1.*flash", "silu"),
+    ModelVariant("mistral-5-flash", "mixtral", ("mistral", "mistral3", "mistral4", "mistral_large4"), r"mistral-?5.*flash", "silu"),
+)
+_VARIANTS_BY_NAME = {v.name: v for v in MODEL_VARIANTS}
+
+# Activation for models that are no known variant. "generic" stays unknown.
+_FAMILY_ACTIVATION = {"nemochonk": "relu2", "qwen4-moe": "silu", "deepseek-moe": "silu", "mixtral": "silu"}
+
+
+@dataclass(frozen=True)
+class GgufIdentity:
+    architecture: str | None = None
+    name: str | None = None
+    context_length: int | None = None
+
+
+def read_gguf_identity(model_path: str | Path) -> GgufIdentity:
+    """Read architecture, general.name and the trained context. Fields that cannot be read are None."""
+    arch: str | None = None
+    name: str | None = None
+    ctx: int | None = None
+    p = Path(model_path)
+    try:
+        if p.is_file():
+            with p.open("rb") as fh:
+                header = _GgufHeader(fh, p.stat().st_size)
+                for _ in range(header.n_kv):
+                    key = header.read_str()
+                    (vtype,) = header.unpack("<I")
+                    if key == "general.architecture" and vtype == 8:
+                        arch = header.read_str().strip().lower()
+                    elif key == "general.name" and vtype == 8:
+                        name = header.read_str().strip()
+                    elif key.endswith(".context_length") and vtype in (4, 10):
+                        (ctx,) = header.unpack("<I" if vtype == 4 else "<Q")
+                    else:
+                        header.skip_val(vtype)
+                    if arch and name and ctx:
+                        break
+    except Exception:  # noqa: BLE001 - keep what was read before the damage
+        pass
+    return GgufIdentity(arch or None, name or None, ctx or None)
+
+
+def _model_label(text: str) -> str:
+    """Lower-case a model name and use '-' for spaces and underscores."""
+    return re.sub(r"[\s_]+", "-", text.strip().lower())
+
+
+def _basename(path: str | Path) -> str:
+    return PurePosixPath(str(path).replace("\\", "/")).name
+
+
+def detect_model_variant(
+    model_path: str | Path, override: str = "auto", identity: GgufIdentity | None = None,
+) -> ModelVariant | None:
+    """Find the tuned model. The GGUF architecture must agree when the header is readable."""
+    norm = override.strip().lower()
+    if norm in _VARIANTS_BY_NAME:
+        return _VARIANTS_BY_NAME[norm]
+    ident = read_gguf_identity(model_path) if identity is None else identity
+    arch = ident.architecture.replace("-", "_") if ident.architecture else None
+    labels = [_model_label(t) for t in (ident.name, _basename(model_path)) if t]
+    for variant in MODEL_VARIANTS:
+        if norm != "auto" and variant.family != norm:
+            continue
+        if arch is not None and arch not in variant.archs:
+            continue
+        # Every GGUF with the nemochonk architecture is NemoChonk, whatever the file is called.
+        if arch == "nemochonk" or any(re.search(variant.pattern, label) for label in labels):
+            return variant
+    return None
+
+
+def detect_ffn_activation(family: str, variant: ModelVariant | None, identity: GgufIdentity) -> str:
+    """Activation of the experts: relu2, silu, gelu or unknown."""
+    if variant is not None:
+        return variant.activation
+    if (identity.architecture or "").replace("-", "_") in _NEMOTRON_ARCHS:
+        return "relu2"
+    return _FAMILY_ACTIVATION.get(family, "unknown")
+
+
+def detect_draft_type(draft_path: str | Path) -> str | None:
+    """Speculation type of a block-diffusion or MTP draft from its header or filename, None if it is neither."""
+    ident = read_gguf_identity(draft_path)
+    label = " ".join(_model_label(t) for t in (ident.name, _basename(draft_path)) if t)
+    if re.search(r"dflash-?2", label):
+        return "draft-dflash2"
+    if ident.architecture == "dflash" or "dflash" in label:
+        return "draft-dflash"
+    if "mtp" in label:
+        return "draft-mtp"
+    return None
+
+
 def _default_fill_ctas(sm_arch: str, tier: str) -> int:
     if sm_arch in ("sm_89", "sm_120"):
         return 8
@@ -706,6 +887,7 @@ def select_tier_profile(
     n_parallel: int | None = None,
     cache_ram_mib: int | None = None,
     vulkan_gpu_moe_layers: int = 3,
+    small_tiers: bool = False,
 ) -> TierProfile:
     if backend not in BACKENDS:
         raise LaunchConfigError(f"unsupported --backend '{backend}'; expected cuda|vulkan")
@@ -713,7 +895,7 @@ def select_tier_profile(
         raise LaunchConfigError(f"unsupported OS '{os_name}'")
 
     vram_gib = round(gpu.vram_mib / 1024.0, 2)
-    tier = classify_vram_tier(vram_gib, vram_tier_override)
+    tier = classify_vram_tier(vram_gib, vram_tier_override, small_tiers=small_tiers)
     is_linux = os_name == "linux"
     fill_ctas = _default_fill_ctas(gpu.sm_arch, tier)
 
@@ -746,7 +928,18 @@ def select_tier_profile(
 
     # Linux -fitt margins calibrated to the 6 live Vast.ai receipts (docs/receipts/vast_*.json);
     # Windows margins retain WDDM headroom.
+    # 8GB and 10GB have no receipt yet. They use smaller batches than 12GB, so they need less headroom.
     tier_table: dict[str, dict[str, Any]] = {
+        "8GB": {
+            "fitt_win": 1280, "fitt_linux": 1536,
+            "ctx": 4096, "batch": 512, "ubatch": 256, "draft_ubatch": 64,
+            "borrow": 0, "selective": 0, "max_in_graph": 8, "np": 1, "spec_depth": 2, "resident": False,
+        },
+        "10GB": {
+            "fitt_win": 1536, "fitt_linux": 2048,
+            "ctx": 8192, "batch": 512, "ubatch": 512, "draft_ubatch": 64,
+            "borrow": 0, "selective": 0, "max_in_graph": 8, "np": 1, "spec_depth": 2, "resident": False,
+        },
         "12GB": {
             "fitt_win": 1536, "fitt_linux": 2304,
             "ctx": 8192, "batch": 512, "ubatch": 512, "draft_ubatch": 64,
@@ -905,6 +1098,8 @@ def build_launch_env(
     pin_experts: bool = False,
     compute_cap: str = "unknown",
     temp: float = 0.0,
+    exact_prefill: bool = False,
+    spec_type: str | None = None,
 ) -> dict[str, str]:
     if profile.backend == "vulkan":
         return {
@@ -966,8 +1161,9 @@ def build_launch_env(
             "CHONK_MMQ_Q8_0_FAST_PREFILL": "0",
             "CHONK_MULTI_SHAPE_GF_CACHE": "1",
         })
-        env.update(_nemochonk_prefill_env(blackwell=is_blackwell(compute_cap), disk_stream=disk_stream))
-        if profile.default_n_parallel == 1 and has_draft and temp == 0:
+        env.update(_nemochonk_prefill_env(
+            blackwell=is_blackwell(compute_cap) and not exact_prefill, disk_stream=disk_stream))
+        if profile.default_n_parallel == 1 and has_draft and temp == 0 and spec_type in (None, "draft-mtp"):
             eff_depth = _effective_spec_depth(profile, spec_depth)
             last_bucket = 30 if profile.moe_cache_borrow == 1 else 31
             env.update({
@@ -982,6 +1178,8 @@ def build_launch_env(
         env["LLAMA_MOE_CACHE_WILLNEED"] = "1"
     if pin_experts:
         env["LLAMA_MOE_PIN_EXPERTS"] = "1"
+    if has_draft and spec_type == "draft-dflash2":
+        env["CHONK_DFLASH2_BELLMAN"] = "1"
 
     return env
 
@@ -1024,7 +1222,13 @@ def build_server_cmd(
     ludicrous: bool = False,
     no_warmup: bool = False,
     temp: float = 0.0,
+    moe_cache_bias: float = 0.0,
+    spec_type: str | None = None,
 ) -> list[str]:
+    if not 0.0 <= moe_cache_bias <= MOE_CACHE_BIAS_MAX:
+        raise LaunchConfigError(f"--moe-cache-bias must be in 0.0..{MOE_CACHE_BIAS_MAX}, got {moe_cache_bias}")
+    if moe_cache_bias > 0 and not profile.use_cmoe:
+        raise LaunchConfigError("--moe-cache-bias requires the CUDA MoE cache (not Vulkan or 96GB resident VRAM)")
     if not math.isfinite(temp) or temp < 0:
         raise LaunchConfigError("--temp must be finite and non-negative")
     if cache_mib < 0:
@@ -1087,6 +1291,8 @@ def build_server_cmd(
             cmd.extend(["--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.00"])
         elif profile.use_moe_cache_fit:
             cmd.extend(["--moe-cache-fit", "-fitt", str(profile.fitt_mib)])
+        if moe_cache_bias > 0:
+            cmd.extend(["--moe-cache-bias", f"{moe_cache_bias:g}"])
 
     if jinja:
         cmd.append("--jinja")
@@ -1108,9 +1314,12 @@ def build_server_cmd(
             and model_family == "nemochonk"
             and profile.default_n_parallel == 1
             and temp == 0
+            and spec_type in (None, "draft-mtp")
         )
         if use_nemochonk_wide_spec:
             spec_type = "ngram-mod,draft-mtp"
+        elif spec_type is not None:
+            pass
         elif model_family == "mixtral":
             spec_type = "draft-simple"
         else:
@@ -1145,6 +1354,8 @@ def _child_env(plan: LaunchPlan) -> dict[str, str]:
         blocked.add("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
     if "--ludicrous" not in plan.cmd:
         blocked.add("CHONK_COLD_TAIL_THRESH")
+    if plan.preset == "quality":
+        blocked.add("LLAMA_CHONK_ROUTE_BIAS")
     stripped = sorted(blocked.intersection(env))
     for key in stripped:
         del env[key]
@@ -1212,6 +1423,99 @@ def validate_launch_plan(plan: LaunchPlan) -> None:
             raise LaunchConfigError("96GB resident-VRAM mode has no cold MoE misses for --ludicrous")
 
 
+# Total context per tier under --preset: (large models, models around 30B).
+_PRESET_CTX: dict[str, tuple[int, int]] = {
+    "8GB": (4096, 8192),
+    "10GB": (8192, 8192),
+    "12GB": (8192, 16384),
+    "16GB": (8192, 16384),
+    "24GB": (16384, 32768),
+    "32GB": (32768, 65536),
+    "48GB": (32768, 65536),
+    "96GB": (65536, 131072),
+}
+_LONG_CTX: dict[str, int] = {
+    "8GB": 16384,
+    "10GB": 16384,
+    "12GB": 32768,
+    "16GB": 65536,
+    "24GB": 131072,
+    "32GB": 131072,
+    "48GB": 262144,
+    "96GB": 262144,
+}
+_SPEED_CTX_MAX = 8192
+
+
+def preset_ctx(
+    preset: str, profile: TierProfile, variant: ModelVariant | None, trained_ctx: int | None,
+) -> int:
+    """Default -c for a preset, never above what the model was trained for in each slot."""
+    if profile.backend == "vulkan":
+        # Static -ot placement does not shrink to fit, so keep the one size that was tested.
+        ctx = profile.default_ctx
+    elif preset == "long-ctx":
+        ctx = _LONG_CTX[profile.tier]
+    else:
+        ctx = _PRESET_CTX[profile.tier][1 if variant is not None and variant.compact else 0]
+        if preset == "speed" and not profile.resident_vram:
+            ctx = min(ctx, _SPEED_CTX_MAX)
+    slots = profile.default_n_parallel
+    ctx = max(ctx, slots * 512)
+    if trained_ctx:
+        ctx = min(ctx, trained_ctx * slots)
+    return ctx
+
+
+def pick_low_ram_mode(
+    profile: TierProfile, *, model: Path, draft: Path | None, available_bytes: int | None,
+) -> str | None:
+    """Choose "pin-experts" or "disk-stream" when the host cannot hold the whole model, else None."""
+    full = estimate_host_ram_bytes(profile, model=model, draft=draft)
+    if full is None or available_bytes is None or available_bytes >= full:
+        return None
+    if read_gguf_expert_bytes(model):
+        pinned = estimate_host_ram_bytes(profile, model=model, draft=draft, pin_experts=True)
+        if pinned is not None and available_bytes >= pinned:
+            return "pin-experts"
+    return "disk-stream"
+
+
+def plan_sparse_down(mode: str, *, backend: str, activation: str) -> tuple[dict[str, str], list[str]]:
+    """Env and notes for --sparse-down. The kernels skip exact zeros, which only ReLU^2 experts produce."""
+    if mode not in SPARSE_DOWN_MODES:
+        raise LaunchConfigError(f"unsupported --sparse-down '{mode}'; expected {'|'.join(SPARSE_DOWN_MODES)}")
+    if mode == "off":
+        return {}, []
+    if backend != "cuda":
+        raise LaunchConfigError("--sparse-down requires --backend cuda")
+    if activation in ("silu", "gelu"):
+        return {}, [
+            f"warning: --sparse-down {mode} ignored: this model uses gated {activation.upper()} experts (SwiGLU/GeGLU), "
+            "which have no exact zeros to skip. It only helps ReLU^2 models such as NemoChonk."
+        ]
+    env: dict[str, str] = {}
+    notes: list[str] = []
+    if activation == "unknown":
+        notes.append(
+            f"warning: --sparse-down {mode}: could not tell whether this model uses ReLU^2 experts. "
+            "Other activations gain nothing from it."
+        )
+    if mode in ("cpu", "both"):
+        env["CHONK_CPU_SPARSE_DOWN"] = "1"
+        missing = [k for k in ("LLAMA_CHONK_CPU_COLD_MISS", "CHONK_A03_AVX512_COLD") if os.environ.get(k) != "1"]
+        if missing:
+            notes.append(
+                f"warning: --sparse-down {mode}: the CPU kernel runs in the AVX-512 cold-miss path, which is off. "
+                f"Set {' and '.join(f'{k}=1' for k in missing)}, or the engine stays on the dense path."
+            )
+        notes.append("[chonk] --sparse-down cpu needs MXFP4 experts; with other quants the engine stays dense.")
+    if mode in ("gpu", "both"):
+        env["CHONK_GPU_SPARSE_DOWN"] = "1"
+        notes.append("[chonk] --sparse-down gpu needs an engine build that reads CHONK_GPU_SPARSE_DOWN; others ignore it.")
+    return env, notes
+
+
 def create_launch_plan(
     *,
     bin_dir: Path,
@@ -1233,7 +1537,7 @@ def create_launch_plan(
     spec_depth: int | None = None,
     cache_mib: int = 0,
     cache_ram_mib: int | None = None,
-    vulkan_gpu_moe_layers: int = 3,
+    vulkan_gpu_moe_layers: int | None = None,
     force_cmoe: bool = False,
     experimental_prefetch: bool = False,
     experimental_sniper: bool = False,
@@ -1247,9 +1551,19 @@ def create_launch_plan(
     port: int = 8080,
     dry_run: bool = False,
     smi_runner: Callable[[list[str]], str] | None = None,
+    preset: str | None = None,
+    moe_cache_bias: float = 0.0,
+    sparse_down: str = "off",
+    available_ram_bytes: int | None = None,
 ) -> LaunchPlan:
     os_name = detect_os(os_override)
     eff_backend = backend.strip().lower()
+    if preset is not None and preset not in PRESETS:
+        raise LaunchConfigError(f"unsupported --preset '{preset}'; expected {'|'.join(PRESETS)}")
+    if preset == "quality" and (ludicrous or moe_cache_bias > 0):
+        raise LaunchConfigError("--preset quality is exact; drop --ludicrous and --moe-cache-bias")
+    if preset == "low-ram" and eff_backend != "cuda":
+        raise LaunchConfigError("--preset low-ram streams experts through the CUDA MoE cache; use --backend cuda")
     if disk_stream and pin_experts:
         raise LaunchConfigError("--disk-stream and --pin-experts are two modes; pass one of them")
     if (disk_stream or pin_experts) and eff_backend != "cuda":
@@ -1266,6 +1580,21 @@ def create_launch_plan(
         smi_runner=smi_runner,
     )
     eff_family = detect_model_family(model, model_family)
+    identity = GgufIdentity()
+    variant: ModelVariant | None = None
+    if preset is not None or sparse_down != "off" or model_family.strip().lower() in _VARIANTS_BY_NAME:
+        identity = read_gguf_identity(model)
+        variant = detect_model_variant(model, model_family, identity)
+    if preset is not None and model_family.strip().lower() == "auto":
+        if variant is not None:
+            eff_family = variant.family
+        elif eff_family == "nemochonk":
+            # Only the filename says NemoChonk, and the header names another architecture.
+            eff_family = "generic"
+    if vulkan_gpu_moe_layers is None:
+        small_card = preset is not None and classify_vram_tier(
+            gpu.vram_mib / 1024.0, vram_tier, small_tiers=True) in ("8GB", "10GB")
+        vulkan_gpu_moe_layers = 0 if small_card else 3
     if threads is None:
         threads = detect_physical_cores()
     profile = select_tier_profile(
@@ -1277,7 +1606,45 @@ def create_launch_plan(
         n_parallel=n_parallel,
         cache_ram_mib=cache_ram_mib,
         vulkan_gpu_moe_layers=vulkan_gpu_moe_layers,
+        small_tiers=preset is not None,
     )
+    notes: list[str] = []
+    spec_type: str | None = None
+    if preset is not None:
+        if ctx is None:
+            ctx = preset_ctx(preset, profile, variant, identity.context_length)
+        notes.append(f"[chonk] preset {preset}: {variant.name if variant else eff_family} on {profile.tier}, -c {ctx}")
+        if variant is None:
+            notes.append(
+                "[chonk] preset: model not recognized, using safe defaults for its family. "
+                "Pass --model-family to pick a tuned model."
+            )
+        if profile.tier in ("8GB", "10GB"):
+            notes.append(f"[chonk] preset: {profile.tier} settings are estimates, not measured. Lower -c or -ub if VRAM runs out.")
+        if not (disk_stream or pin_experts) and profile.use_cmoe:
+            if preset == "low-ram":
+                disk_stream = True
+            else:
+                mode = pick_low_ram_mode(profile, model=model, draft=draft, available_bytes=available_ram_bytes)
+                disk_stream = mode == "disk-stream"
+                pin_experts = mode == "pin-experts"
+                if mode:
+                    notes.append(f"[chonk] preset {preset}: not enough free RAM for the whole model, using --{mode}")
+        elif preset == "low-ram" and not profile.use_cmoe:
+            notes.append("[chonk] preset low-ram: all weights are in VRAM on this tier, so nothing is streamed from disk")
+        if (
+            mmproj is not None and not mmproj_on_demand and not no_mmproj_offload
+            and profile.tier in ("8GB", "10GB", "12GB")
+        ):
+            notes.append(
+                f"[chonk] hint: add --mmproj-on-demand on a {profile.tier} GPU to free the vision projector's VRAM between images"
+            )
+        if draft is not None:
+            spec_type = detect_draft_type(draft)
+            if spec_type is None and variant is not None and not variant.has_mtp:
+                spec_type = "draft-simple"
+            if spec_type == "draft-dflash2" and spec_depth is None:
+                spec_depth = 4
     if (disk_stream or pin_experts) and not profile.use_cmoe:
         raise LaunchConfigError(
             "--disk-stream and --pin-experts need experts in host RAM; add --force-cmoe on the 96GB resident tier"
@@ -1295,7 +1662,13 @@ def create_launch_plan(
         pin_experts=pin_experts,
         compute_cap=gpu.compute_cap,
         temp=temp,
+        exact_prefill=preset == "quality",
+        spec_type=spec_type,
     )
+    sparse_env, sparse_notes = plan_sparse_down(
+        sparse_down, backend=eff_backend, activation=detect_ffn_activation(eff_family, variant, identity))
+    env.update(sparse_env)
+    notes.extend(sparse_notes)
     cmd = build_server_cmd(
         bin_dir=bin_dir,
         model=model,
@@ -1317,7 +1690,18 @@ def create_launch_plan(
         ludicrous=ludicrous,
         no_warmup=no_warmup,
         temp=temp,
+        moe_cache_bias=moe_cache_bias,
+        spec_type=spec_type,
     )
+    if moe_cache_bias > 0:
+        notes.append(
+            f"[chonk] NON-EXACT opt-in: --moe-cache-bias={moe_cache_bias:g} may route to cached experts "
+            "instead of the exact top choice, so output can differ. Needs a v2.2 engine."
+        )
+        if moe_cache_bias > MOE_CACHE_BIAS_ENGINE_CAP:
+            notes.append(f"[chonk] the engine caps --moe-cache-bias at {MOE_CACHE_BIAS_ENGINE_CAP:g}")
+        if disk_stream:
+            notes.append("warning: --moe-cache-bias has no effect with disk streaming, routing stays exact")
     rejected_off = {k: "OFF" for k in (*REJECTED_ENV_VARS, *REJECTED_CLI_FLAGS)}
     rejected_off["LLAMA_MMVQ_MXFP4_REUSE"] = "0"
     plan = LaunchPlan(
@@ -1329,13 +1713,16 @@ def create_launch_plan(
         env=env,
         cmd=cmd,
         rejected_knobs_off=rejected_off,
+        preset=preset,
+        model_variant=variant.name if variant else None,
+        notes=tuple(notes),
     )
     validate_launch_plan(plan)
     return plan
 
 
 def plan_to_dict(plan: LaunchPlan) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "os": plan.os_name,
         "backend": plan.backend,
         "model_family": plan.model_family,
@@ -1345,6 +1732,14 @@ def plan_to_dict(plan: LaunchPlan) -> dict[str, Any]:
         "cmd": list(plan.cmd),
         "rejected_knobs_off": dict(plan.rejected_knobs_off),
     }
+    # v2.2 keys appear only when a v2.2 option set them, so v2.1 consumers see the same JSON.
+    if plan.preset is not None:
+        payload["preset"] = plan.preset
+    if plan.model_variant is not None:
+        payload["model_variant"] = plan.model_variant
+    if plan.notes:
+        payload["notes"] = list(plan.notes)
+    return payload
 
 
 _NUMBER_RE = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -1386,6 +1781,56 @@ def format_shell_command(plan: LaunchPlan) -> str:
     env_parts = [f"{k}={shlex.quote(v)}" for k, v in plan.env.items()]
     cmd_parts = [shlex.quote(plan.cmd[0])] + [" ".join(shlex.quote(t) for t in g) for g in groups]
     return " \\\n  ".join(env_parts + cmd_parts)
+
+
+def client_base_url(host: str, port: int) -> str:
+    """URL a client on this machine uses. A wildcard bind address is not a valid destination."""
+    dest = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "[::1]"}.get(host.strip("[]"), host.strip("[]"))
+    if ":" in dest and not dest.startswith("["):
+        dest = f"[{dest}]"
+    return f"http://{dest}:{port}"
+
+
+def build_client_config(
+    client: str, *, host: str, port: int, model: Path | None, os_name: str,
+) -> dict[str, str]:
+    """Connection settings for one client, plus the same settings as pasteable text."""
+    if client not in CLIENTS:
+        raise LaunchConfigError(f"unsupported --print-client-config '{client}'; expected {'|'.join(CLIENTS)}")
+    root = client_base_url(host, port)
+    api_url = f"{root}/v1"
+    # llama-server accepts any model name, so a short id is enough.
+    stem = re.sub(r"\.gguf$", "", _basename(model), flags=re.IGNORECASE) if model is not None else ""
+    model_id = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-") or "chonk"
+    key = "chonk-local"
+
+    def env_lines(env: dict[str, str]) -> str:
+        if os_name == "windows":
+            return "\n".join(f"$env:{k} = '{v}'" for k, v in env.items())
+        return "\n".join(f"export {k}={shlex.quote(v)}" for k, v in env.items())
+
+    base_url = api_url
+    if client == "claude-code":
+        # Claude Code adds /v1/messages itself.
+        base_url = root
+        text = env_lines({
+            "ANTHROPIC_BASE_URL": root,
+            "ANTHROPIC_AUTH_TOKEN": key,
+            "ANTHROPIC_MODEL": model_id,
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": model_id,
+        }) + "\nclaude"
+    elif client == "cline":
+        text = json.dumps({
+            "API Provider": "OpenAI Compatible",
+            "Base URL": api_url,
+            "API Key": key,
+            "Model ID": model_id,
+        }, indent=2)
+    elif client == "openwebui":
+        text = env_lines({"OPENAI_API_BASE_URL": api_url, "OPENAI_API_KEY": key}) + "\nopen-webui serve"
+    else:
+        text = env_lines({"OPENAI_BASE_URL": api_url, "OPENAI_API_KEY": key, "OPENAI_MODEL": model_id})
+    return {"client": client, "base_url": base_url, "model": model_id, "text": text}
 
 
 GIB = 1024 ** 3
@@ -1554,12 +1999,13 @@ def collect_launch_warnings(
 
     if plan.backend == "cuda" and plan.model_family == "nemochonk" and plan.gpu.compute_cap == "override":
         warnings.append(
-            "warning: --vram-tier/--vram-gib skips GPU compute-capability detection, so Blackwell "
-            "MXFP8/BF16 prefill defaults stay off (exact Q8_0 path used instead). Omit the VRAM override "
+            "warning: GPU compute-capability detection failed under --vram-tier/--vram-gib, so Blackwell "
+            "MXFP8/BF16 prefill defaults stay off (exact Q8_0 path used instead). Check that nvidia-smi works "
             "on RTX 50-series GPUs to auto-enable Blackwell prefill acceleration."
         )
 
-    if mmproj is not None and not no_mmproj_offload and plan.profile.tier in ("12GB", "16GB", "24GB", "32GB", "48GB"):
+    hinted = any("--mmproj-on-demand" in note for note in plan.notes)
+    if mmproj is not None and not no_mmproj_offload and not hinted and plan.profile.tier in ("8GB", "10GB", "12GB", "16GB", "24GB", "32GB", "48GB"):
         warnings.append(
             f"warning: --mmproj on a {plan.profile.tier} GPU uses ~1.83 GiB (Q8_0) or ~3.38 GiB (BF16) of VRAM, "
             "reducing MoE expert cache capacity. --mmproj-on-demand frees projector VRAM between images. "
@@ -1621,19 +2067,29 @@ def check_host_ram(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Cross-platform chonk.cpp v2 launcher (Linux + Windows, 12GB-96GB CUDA & 12GB Vulkan)."
+        description="Cross-platform chonk.cpp v2 launcher (Linux + Windows, 8GB-96GB CUDA & 12GB Vulkan)."
     )
     p.add_argument("--bin-dir", type=Path, default=Path("./build/bin"), help="Directory containing llama-server binary")
-    p.add_argument("-m", "--model", type=Path, required=True, help="Path to target GGUF model")
+    p.add_argument("-m", "--model", type=Path, default=None,
+                   help="Path to target GGUF model (required, except with --print-client-config alone)")
+    p.add_argument(
+        "--preset", choices=PRESETS, default=None,
+        help=(
+            "Tune context, draft type and RAM mode for the detected model and GPU. auto: balanced; speed: context up to 8192; "
+            "quality: exact prefill only; low-ram: read experts from disk; long-ctx: largest context for the tier. "
+            "Explicit flags win. Default: off (v2.1 settings)"
+        ),
+    )
     p.add_argument("-md", "--draft", type=Path, default=None, help="Optional draft/MTP GGUF model")
     p.add_argument("--mmproj", type=Path, default=None, help="Optional multimodal vision projector GGUF (e.g. mmproj-Q8_0.gguf, 1.83 GiB)")
     p.add_argument("--mmproj-on-demand", action="store_true", help="Free projector VRAM between images (requires --mmproj)")
     p.add_argument("--no-mmproj-offload", action="store_true", help="Keep the vision projector on CPU so the full MoE expert cache stays on GPU")
     p.add_argument("--backend", choices=BACKENDS, default="cuda", help="Execution backend (cuda|vulkan)")
     p.add_argument("--os", dest="os_override", choices=("auto", *OS_CHOICES), default="auto", help="Target OS profile")
-    p.add_argument("--model-family", choices=("auto", *MODEL_FAMILIES), default="auto", help="MoE model family")
+    p.add_argument("--model-family", choices=("auto", *MODEL_FAMILIES, *_VARIANTS_BY_NAME), default="auto",
+                   help="MoE model family, or one model that --preset tunes for")
     p.add_argument("--vram-gib", type=float, default=None, help="Override detected GPU VRAM in GiB")
-    p.add_argument("--vram-tier", default="auto", help="Override VRAM tier (auto|12GB|16GB|24GB|32GB|48GB|96GB)")
+    p.add_argument("--vram-tier", default="auto", help="Override VRAM tier (auto|8GB|10GB|12GB|16GB|24GB|32GB|48GB|96GB)")
     p.add_argument("--gpu-index", type=int, default=None, help="GPU device index for nvidia-smi / CUDA_VISIBLE_DEVICES (preserves ambient CUDA_VISIBLE_DEVICES when omitted)")
     p.add_argument(
         "-np", "--n-parallel", type=int, default=None,
@@ -1655,7 +2111,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--cache-mib", type=int, default=0,
                    help="Fixed CUDA MoE cache in MiB (0 = automatic, requires --force-cmoe on 96GB for a fixed size)")
     p.add_argument("--cache-ram", dest="cache_ram_mib", type=int, default=None, help="Prompt cache RAM in MiB")
-    p.add_argument("--vulkan-gpu-moe-layers", type=int, default=3, help="MoE layers kept on GPU under --backend vulkan")
+    p.add_argument("--vulkan-gpu-moe-layers", type=int, default=None,
+                   help="MoE layers kept on GPU under --backend vulkan (default: 3, or 0 with --preset on 8GB and 10GB)")
     p.add_argument("--force-cmoe", action="store_true", help="Force -cmoe/--moe-cache-fit even on 96GB tier")
     p.add_argument(
         "--experimental-prefetch",
@@ -1698,6 +2155,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "(drops cold PCIe misses below 8%% of selected router weight; default off, KLD-gated <= 0.010)"
         ),
     )
+    p.add_argument(
+        "--moe-cache-bias", type=float, default=0.0, metavar="F",
+        help=(
+            f"NON-EXACT opt-in: prefer cached experts when router scores are within F (0.0..{MOE_CACHE_BIAS_MAX}; "
+            f"the engine caps it at {MOE_CACHE_BIAS_ENGINE_CAP}). Needs a v2.2 engine. Default: 0 (off, exact)"
+        ),
+    )
+    p.add_argument(
+        "--sparse-down", choices=SPARSE_DOWN_MODES, default="off",
+        help="Opt in to skipping exact zeros in ffn_down of ReLU^2 experts (NemoChonk). Same output. Default: off",
+    )
     p.add_argument("--jinja", action="store_true", help="Pass --jinja chat template flag")
     p.add_argument(
         "--no-warmup",
@@ -1710,18 +2178,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Target temperature (default: 0, greedy). MTP drafts stay greedy.")
     p.add_argument("--dry-run", action="store_true", help="CPU-only plan generation; never spawns nvidia-smi or llama-server")
     p.add_argument("--print-cmd", action="store_true", help="Print reproducible command and env without executing")
+    p.add_argument(
+        "--print-client-config", choices=CLIENTS, default=None,
+        help="Print settings that point a client at --host/--port, then exit without starting the server",
+    )
     p.add_argument("--json", action="store_true", help="Emit JSON launch plan")
     p.add_argument("--json-out", type=Path, default=None, help="Write JSON launch plan to file")
     p.add_argument("--skip-ram-check", action="store_true", help="Launch even if free host RAM looks too small for the model")
     args = p.parse_args(argv)
     if args.mmproj_on_demand and args.mmproj is None:
         p.error("--mmproj-on-demand requires --mmproj")
+    if args.model is None and not _client_config_only(args):
+        p.error("the following arguments are required: -m/--model")
     return args
+
+
+def _client_config_only(args: argparse.Namespace) -> bool:
+    """True when the client settings are the whole output, so no plan or GPU probe is needed."""
+    wants_plan = args.dry_run or args.print_cmd or args.json or args.json_out is not None
+    return args.print_client_config is not None and not wants_plan
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    client_config: dict[str, str] | None = None
     try:
+        if args.print_client_config is not None:
+            client_config = build_client_config(
+                args.print_client_config, host=args.host, port=args.port, model=args.model,
+                os_name=detect_os(args.os_override),
+            )
+            if _client_config_only(args):
+                print(client_config["text"])
+                return 0
+        plan_only = args.dry_run or args.print_cmd or client_config is not None
         plan = create_launch_plan(
             bin_dir=args.bin_dir,
             model=args.model,
@@ -1755,12 +2245,25 @@ def main(argv: list[str] | None = None) -> int:
             host=args.host,
             port=args.port,
             dry_run=args.dry_run,
+            preset=args.preset,
+            moe_cache_bias=args.moe_cache_bias,
+            sparse_down=args.sparse_down,
+            # A printed plan may be meant for another machine, so only a real launch looks at free RAM.
+            available_ram_bytes=(
+                read_mem_available_bytes()
+                if args.preset is not None and not plan_only and not args.skip_ram_check else None
+            ),
         )
     except LaunchConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    for note in plan.notes:
+        print(note, file=sys.stderr)
+
     payload = plan_to_dict(plan)
+    if client_config is not None:
+        payload["client_config"] = client_config
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -1769,8 +2272,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, indent=2))
     elif args.dry_run or args.print_cmd:
         print(format_shell_command(plan))
+        if client_config is not None:
+            print("\n" + client_config["text"])
+    elif client_config is not None:
+        print(client_config["text"])
 
-    if args.dry_run or args.print_cmd:
+    if plan_only:
         return 0
 
     # Only checked on a real launch: --dry-run/--print-cmd plans may target another box.

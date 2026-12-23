@@ -52,7 +52,8 @@ Options:
   --backend cuda|vulkan     Backend (default: cuda)
   --model-family NAME       auto|nemochonk|qwen4-moe|deepseek-moe|mixtral (default: auto)
   --vram-gib GIB            Override VRAM in GiB
-  --vram-tier TIER          auto|12GB|16GB|24GB|32GB|48GB|96GB (default: auto)
+  --vram-tier TIER          auto|8GB|10GB|12GB|16GB|24GB|32GB|48GB|96GB (default: auto)
+  --preset NAME             auto|speed|quality|low-ram|long-ctx: tune for the detected model and GPU (default: off)
   -np, --n-parallel N       Concurrent slots (1..8)
   --host HOST               Bind host (default: 127.0.0.1)
   --port PORT               Listen port (default: 8080)
@@ -60,6 +61,7 @@ Options:
   --dry-run                 Print reproducible command/env without running GPU binaries
   --print-cmd               Print reproducible command/env without executing
   --json                    Emit JSON launch plan
+  --print-client-config C   Print settings for openwebui|cline|claude-code|openai and exit
   -h, --help                Show help
 EOF
 }

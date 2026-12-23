@@ -176,7 +176,9 @@ def test_main_skip_ram_check_launches(monkeypatch: pytest.MonkeyPatch, tmp_path:
     monkeypatch.setattr(cl, "read_mem_available_bytes", _no_read)
     monkeypatch.setattr(subprocess, "run", _fake_run)
     assert cl.main(_main_args(model, "--skip-ram-check")) == 0
-    assert len(calls) == 1 and calls[0][0].endswith("llama-server")
+    # --vram-tier also asks nvidia-smi for the compute capability, only the server launch counts here.
+    launches = [c for c in calls if c[0] != "nvidia-smi"]
+    assert len(launches) == 1 and launches[0][0].endswith("llama-server")
 
 
 def test_main_dry_run_and_print_cmd_skip_ram_check(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
