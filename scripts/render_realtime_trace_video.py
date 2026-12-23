@@ -393,7 +393,7 @@ class VideoRenderer:
         self.draw_pill(d, "1.0x REAL-TIME · VERIFIED", r, 79, size=22)
         d.line([(self.s(m), self.s(118)), (self.s(r), self.s(118))], fill=RULE, width=max(1, self.s(2)))
 
-        # Hero result (100.78 tok/s — NEVER mixing 108.2 into the v1 video!)
+        # Hero result (100.78 tok/s; NEVER mixing 108.2 into the v1 video!)
         x_after = self.draw_text(d, f"{self.tr.eval_tps:.2f}", m, 244, "display", 172, MINT)
         self.draw_text(d, "tok/s", x_after + 18, 282, "bold", 56, MINT)
         self.draw_text(d, f"llama.cpp eval  ·  {len(self.tr.chunks)} tokens in {self.tr.eval_ms / 1000:.2f} s  ·  0 graph reallocs", m, 366, "body", 30, INK)

@@ -1023,7 +1023,7 @@ def render_card1_multigpu(bundle: VerifiedBundle, out_path: Path) -> dict[str, i
 
 
 def render_card2_multimodel_arch(bundle: VerifiedBundle, out_path: Path) -> dict[str, int]:
-    """Card 2: Controlled same-host A/B speedups — Left: RTX 3090 v1->v1.1 matrix; Right: Qwen4-35B A4000 (all 4 arms)."""
+    """Card 2: Controlled same-host A/B speedups. Left: RTX 3090 v1->v1.1 matrix; Right: Qwen4-35B A4000 (all 4 arms)."""
     q = bundle.qwen4
     c = EditorialCanvas("Controlled speedups", DARK)
     p = c.p
