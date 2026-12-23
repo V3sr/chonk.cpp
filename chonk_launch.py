@@ -12,6 +12,9 @@ the launch plan keeps the v2.1 settings of its tier.
 A readable GGUF header also feeds `plan_residency`: when weights, KV, state, draft and compute
 buffers all fit in VRAM, the plan drops the MoE cache and keeps every expert on the GPU.
 
+`run`, `serve`, `doctor` and `clients` are optional commands in front of the same flags. `run` also
+downloads the model (see `MODEL_PACKS`).
+
 All rejected/drifting knobs (`--suffix-cache`, `v2_d1/d2/d3/e1/k1/k2`,
 `LLAMA_MMVQ_MXFP4_REUSE=1`, `--moe-cache-cpu-share > 0` during drafting) are
 kept strictly OFF and enforced by `validate_launch_plan`.
@@ -19,7 +22,10 @@ kept strictly OFF and enforced by `validate_launch_plan`.
 from __future__ import annotations
 
 import argparse
+import ctypes.util
 from dataclasses import asdict, dataclass, replace
+import hashlib
+import http.client
 import json
 import math
 import os
@@ -27,10 +33,14 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import platform
 import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
+import time
 from typing import Any, BinaryIO, Callable
+import urllib.error
+import urllib.request
 
 
 MODEL_FAMILIES: tuple[str, ...] = (
@@ -57,6 +67,7 @@ OS_CHOICES: tuple[str, ...] = ("linux", "windows")
 PRESETS: tuple[str, ...] = ("auto", "speed", "quality", "low-ram", "long-ctx")
 SPARSE_DOWN_MODES: tuple[str, ...] = ("off", "cpu", "gpu", "both")
 CLIENTS: tuple[str, ...] = ("openwebui", "cline", "claude-code", "openai")
+COMMANDS: tuple[str, ...] = ("run", "serve", "doctor", "clients")
 
 # Same limit as the engine (beta_max in chonk-route-swap.h), so a plan never records a value that is not applied.
 MOE_CACHE_BIAS_MAX = 0.10
@@ -2433,7 +2444,7 @@ def build_client_config(
     # llama-server accepts any model name, so a short id is enough.
     stem = re.sub(r"\.gguf$", "", _basename(model), flags=re.IGNORECASE) if model is not None else ""
     model_id = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-") or "chonk"
-    key = "chonk-local"
+    key = "chonk"
 
     def env_lines(env: dict[str, str]) -> str:
         if os_name == "windows":
@@ -2446,7 +2457,7 @@ def build_client_config(
         base_url = root
         env = {
             "ANTHROPIC_BASE_URL": root,
-            "ANTHROPIC_AUTH_TOKEN": key,
+            "ANTHROPIC_API_KEY": key,
             "ANTHROPIC_MODEL": model_id,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": model_id,
         }
@@ -2721,32 +2732,509 @@ def check_host_ram(
     return None
 
 
+COMMAND_HELP = """commands (optional, all flags above also work with them):
+  run MODEL                 download the model if needed, then start it with --preset auto
+  serve [MODEL | -m FILE]   same as run, also for a GGUF file that you already have
+  doctor                    check Python, llama-server, GPU, driver, RAM and disk without using the GPU
+  clients NAME              print settings for openwebui, cline, claude-code or openai
+
+MODEL is nemochonk, qwen4, cascade3, ornith15, glm47flash, or a Hugging Face owner/repo.
+Add :QUANT to pick a file, for example: run qwen4:Q6_K
+"""
+HF_URL = "https://huggingface.co"
 _HF_FLAG_RE = re.compile(r"--?hf")
-_HF_REPO_RE = re.compile(r"([\w.-]+/[\w.-]+)(?::([\w.-]+))?", re.ASCII)
+_HF_REPO_RE = re.compile(r"(\w[\w.-]*/\w[\w.-]*)(?::([\w.-]+))?", re.ASCII)
+# Files next to a model that are not the model. A quant tag alone would match some of them.
+_COMPANION_RE = re.compile(r"mmproj|imatrix|(^|/)(mtp-|dflash|draft|eagle3|adapters/|lora)|[-_.]draft[-_.]", re.IGNORECASE)
+_SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})(?=\.gguf$)", re.IGNORECASE)
 
 
-def hf_download_error(argv: list[str]) -> str | None:
-    """Message for llama-server's -hf options, or None if argv has none of them.
+@dataclass(frozen=True)
+class HubFile:
+    name: str
+    size: int | None = None
+    sha256: str | None = None
+    tag: str = ""
+    env: tuple[tuple[str, str], ...] = ()
 
-    argparse would read -hf as -h, print the help and exit with 0.
-    """
-    flags = [i for i, token in enumerate(argv) if _HF_FLAG_RE.match(token)]
-    if not flags:
+
+@dataclass(frozen=True)
+class ModelPack:
+    alias: str
+    repo: str
+    files: tuple[HubFile, ...]  # the first one is the default
+    draft: HubFile | None = None
+    host_table: HubFile | None = None  # replaces shard 2 and stays in RAM (--ple)
+
+
+# Sizes and SHA-256 values match the README tables. The host table hash comes from the Hub.
+MODEL_PACKS: tuple[ModelPack, ...] = (
+    ModelPack("nemochonk", "V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF", (
+        HubFile("NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf", 53382838528,
+                "e79d2191f53f239f8e136d73a755d0cec24f28c12bf636005b4f5465d9cd474a", "Q8_0-MXFP4"),
+        HubFile("NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf", 52189010176,
+                "f4a6c4bd3ba7295386db7d239c503aa6d2787b4f3acfbf7e5b8bb3540a64869f", "Q6_K-MXFP4"),
+        HubFile("NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf", 45505748960,
+                "37dded6c3c280cd4ae6461f665302ca32cd73d32e1aff729c108a921927870e4", "DualBank-H128-IQ3_S-im256",
+                (("CHONK_DUALBANK_ENABLE", "1"),)),
+    ), draft=HubFile("mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf", 1928586464,
+                     "62d56f8c3599cdc8299c33f05ce162053ca425027100b1edefb8ef8080f9069e")),
+    ModelPack("qwen4", "V3sr/Qwen4-35B-A3B-chonk-GGUF", (
+        HubFile("Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf", 27540528480,
+                "848531daae706062c9f9702ea60ad7a32aa3fe522ede7f1b967d3916ceaca0c8", "Q5_K_M-F16p"),
+        HubFile("Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf", 31180854624,
+                "ee8a480c99c15436e63d2d91f39f3590f4337028fcd2f7e5a9768752024a5b3e", "Q6_K-F16p"),
+    ), host_table=HubFile("Qwen4-35B-A3B-engram-Q8_0.gguf_file", 21760487616,
+                          "0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec")),
+    ModelPack("cascade3", "V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF", (
+        HubFile("Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf", 26463002240,
+                "8f1e88dc3696e861f63d9589e26e23d286a6e19f8d65b92fce31e29b35f805dd", "Q5_1-F16p"),
+        HubFile("Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf", 31052816000,
+                "2769eacd7e430524e23c2f74fd4e4c298dcaadd16b04a6e655e06e6b9d4e1cfc", "Q5_1-Q8_0-F16p"),
+        HubFile("Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf", 35642629760,
+                "9e574f19900816a380ce462e424e0f38d9c48f570c396abcde708d82e34133a6", "Q8_0"),
+    )),
+    ModelPack("ornith15", "V3sr/Ornith-1.5-35B-A3B-chonk-GGUF", (
+        HubFile("Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf", 23624382752,
+                "298a253b6ed3672f808ea463bab088f95be8349964d692697a1dfffc8db65ae9", "Q4_K_M-Q8p"),
+        HubFile("Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf", 26441709856,
+                "95fbbee26ebffe2bb5b1d730b6c6e71dcb6c0e0fbefdab4f3779c583d7c0c3bc", "Q4_K_M-F16p"),
+        HubFile("Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf", 28480141600,
+                "4f3bd717988360f091a9aafdf71ec1a62503748ad9cba72d35b5ae1100f3748b", "Q5_K_M-F16p"),
+        HubFile("Ornith-1.5-35B-A3B-Q6_K-F16p.gguf", 32116603168,
+                "74733f63f79e7ada3c33e0e766c583ed9b477a6265e24a330463864e2e91c1aa", "Q6_K-F16p"),
+    )),
+    ModelPack("glm47flash", "V3sr/GLM-4.7-Flash-chonk-GGUF", (
+        HubFile("GLM-4.7-Flash-Q8_0-BF16p.gguf", 33862223168,
+                "3030f56370431ba5806c6d348fa9b70d0ce458ee827a42c0506c809f42ee2289", "Q8_0-BF16p"),
+    )),
+)
+
+
+def _gib(n_bytes: int | None) -> str:
+    return "size unknown" if n_bytes is None else f"{n_bytes / GIB:.2f} GiB"
+
+
+@dataclass(frozen=True)
+class HubModel:
+    """Files of one model on Hugging Face and where they go on this machine."""
+
+    repo: str
+    quant: str
+    folder: Path
+    files: tuple[HubFile, ...]  # the model itself, more than one when it is split
+    draft: HubFile | None = None
+    host_table: HubFile | None = None
+    notes: tuple[str, ...] = ()
+
+    def all_files(self) -> tuple[HubFile, ...]:
+        return self.files + tuple(f for f in (self.host_table, self.draft) if f is not None)
+
+    def path(self, file: HubFile) -> Path:
+        return self.folder / file.name
+
+    def url(self, file: HubFile) -> str:
+        return f"{HF_URL}/{self.repo}/resolve/main/{urllib.request.quote(file.name)}"
+
+    def finish_plan(self, plan: LaunchPlan) -> LaunchPlan:
+        env, cmd = {**plan.env, **dict(self.files[0].env)}, list(plan.cmd)
+        if self.host_table is not None:
+            # README recipe for these files: the table stays in RAM, the input embeddings go to the GPU.
+            env["CHONK_QWEN4_HOST_PLE"] = "1"
+            device = "CUDA0" if plan.backend == "cuda" else "Vulkan0"
+            cmd += ["--ple", _target_path(self.path(self.host_table), plan.os_name),
+                    "-ot", f"per_layer_token_embd=CPU,token_embd.weight={device}"]
+        return replace(plan, env=env, cmd=cmd)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "repo": self.repo, "quant": self.quant, "folder": str(self.folder), "notes": list(self.notes),
+            "files": [{"name": f.name, "url": self.url(f), "size": f.size, "sha256": f.sha256, "path": str(self.path(f))}
+                      for f in self.all_files()],
+        }
+
+    def describe(self) -> str:
+        files = self.all_files()
+        known = sum(f.size or 0 for f in files)
+        lines = [f"Model: {self.repo} ({self.quant})", f"Folder: {self.folder}",
+                 f"Download plan: {len(files)} file(s), {_gib(known or None)}"]
+        for f in files:
+            lines += [f"  {self.url(f)}", f"    {_gib(f.size)}, sha256 {f.sha256 or 'unknown'}"]
+        return "\n".join("# " + line for line in [*lines, *self.notes, "Launch command:"])
+
+
+def unsupported_hf_flag(argv: list[str]) -> str | None:
+    """Message for llama-server -hf options that the launcher does not have. Never repeats their values."""
+    for token in argv:
+        flag = token.partition("=")[0]
+        if _HF_FLAG_RE.match(flag) and flag not in ("-hf", "-hfr", "--hf-repo"):
+            return (
+                "error: -hf OWNER/REPO:QUANT is the only Hugging Face option. Set HF_TOKEN for private repositories.\n"
+                "For one exact file, download it first, then pass it:\n"
+                "  hf download OWNER/REPO FILE.gguf --local-dir .\n"
+                "  chonk -m FILE.gguf --preset auto"
+            )
+    return None
+
+
+def _apply_command(p: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Turn the optional command words into the flags that the rest of the launcher uses."""
+    command, *rest = args.words or [None]
+    args.command, args.hub_spec = command, args.hf_repo
+    if command is not None and command not in COMMANDS:
+        p.error(f"unknown command '{command}'. Commands: {', '.join(COMMANDS)}. To start a model: chonk run {command}")
+    if len(rest) > 1 or (rest and command == "doctor"):
+        p.error(f"too many arguments for {command}: {' '.join(rest)}")
+    if command == "clients":
+        if args.model is not None or args.hf_repo is not None:
+            p.error("clients does not take a model. Use: chonk run MODEL --print-client-config NAME")
+        if not rest or rest[0] not in CLIENTS:
+            p.error(f"clients needs one of: {', '.join(CLIENTS)}")
+        args.print_client_config = rest[0]
+        return
+    if rest:
+        if args.model is not None or args.hf_repo is not None:
+            p.error(f"pass the model once: either {command} {rest[0]}, -m or -hf")
+        if rest[0].lower().endswith(".gguf"):
+            args.model = Path(rest[0])
+        else:
+            args.hub_spec = rest[0]
+    if args.model is not None and args.hub_spec is not None:
+        p.error("pass -m for a local file or -hf for a download, not both")
+    if command in ("run", "serve"):
+        if args.model is None and args.hub_spec is None:
+            p.error(f"{command} needs a model: {', '.join(pack.alias for pack in MODEL_PACKS)}, OWNER/REPO:QUANT or a .gguf file")
+    if args.preset is None and (command in ("run", "serve") or args.hub_spec is not None):
+        args.preset = "auto"
+
+
+def _models_dir(args: argparse.Namespace) -> Path:
+    env = os.environ.get("CHONK_MODELS_DIR")
+    root = Path(os.path.abspath((args.models_dir or (Path(env) if env else Path("~/.cache/chonk/models"))).expanduser()))
+    if any((folder / ".chonk-install").exists() for folder in (root, *root.parents)):
+        raise LaunchConfigError(f"{root} is inside the chonk install folder, which every update replaces. Pick another --models-dir.")
+    return root
+
+
+def _pick_pack_file(pack: ModelPack, quant: str) -> HubFile | None:
+    """Exact tag first, then a tag that starts with the quant, then one that contains it."""
+    want = quant.lower()
+    tests = (lambda t: t == want, lambda t: t.startswith(want + "-"), lambda t: f"-{want}-" in f"-{t}-")
+    return next((f for test in tests for f in pack.files if test(f.tag.lower())), None)
+
+
+def resolve_hub_model(spec: str, args: argparse.Namespace, *, offline: bool) -> HubModel:
+    """Find the files for an alias or OWNER/REPO, each with an optional :QUANT. Offline never uses the network."""
+    aliases = {pack.alias: pack for pack in MODEL_PACKS}
+    text = re.sub(r"^(https?://)?(huggingface\.co|hf\.co)/", "", spec.strip()).rstrip("/")
+    name, _, quant = text.partition(":")
+    pack = aliases.get(re.sub(r"[-_.]", "", name.lower())) if "/" not in name else None
+    match = _HF_REPO_RE.fullmatch(f"{pack.repo}:{quant}" if pack and quant else pack.repo if pack else text)
+    if match is None:
+        raise LaunchConfigError(
+            f"unknown model '{spec}'. Use {', '.join(aliases)}, or a Hugging Face repository such as OWNER/REPO:Q4_K_M")
+    repo, quant = match.group(1), match.group(2) or ""
+    pack = pack or next((p for p in MODEL_PACKS if p.repo.lower() == repo.lower()), None)
+    repo = pack.repo if pack else repo
+    folder = _models_dir(args).joinpath(*repo.split("/"))
+    draft = pack.draft if pack and not args.no_draft and args.draft is None and (args.n_parallel or 1) <= 16 else None
+    if pack:
+        known = _pick_pack_file(pack, quant) if quant else pack.files[0]
+        if known is not None:
+            return HubModel(repo, known.tag, folder, (known,), draft, pack.host_table)
+    if offline:
+        stem = re.sub(r"(-chonk)?[-_.]GGUF$", "", repo.split("/")[1], flags=re.IGNORECASE)
+        notes = ["Note: the file name is a guess, because this command does not use the network. A real run asks Hugging Face."]
+        if pack:
+            tags = ", ".join(f.tag for f in pack.files)
+            notes.insert(0, f"WARNING: {quant} is not in the list of files for this repository. Known: {tags}")
+        guess = HubFile(f"{stem}-{quant or 'Q4_K_M'}.gguf")
+        return HubModel(repo, quant or "Q4_K_M", folder, (guess,), draft, None, tuple(notes))
+    files, tag = _select_hub_files(repo, quant, _hub_listing(repo), split_ok=pack is not None and pack.host_table is not None)
+    table = pack.host_table if pack and _SHARD_RE.search(files[0].name) and len(files) == 1 else None
+    return HubModel(repo, tag, folder, files, draft, table)
+
+
+def _select_hub_files(repo: str, quant: str, listing: list[HubFile], *, split_ok: bool) -> tuple[tuple[HubFile, ...], str]:
+    """Pick one model from a repository listing. A model that is split into shards counts as one."""
+    models: dict[str, list[HubFile]] = {}
+    for f in sorted(listing, key=lambda f: f.name):
+        if f.name.lower().endswith(".gguf") and not _COMPANION_RE.search(f.name):
+            models.setdefault(_SHARD_RE.sub("", f.name), []).append(f)
+    names = "\n  ".join(models) or "(no GGUF model files)"
+    want = quant or ("" if len(models) == 1 else "Q4_K_M")
+    hits = [n for n in models if re.search(rf"(^|[-_./]){re.escape(want)}([-_./]|$)", n, re.IGNORECASE)] if want else list(models)
+    hits = [n for n in hits if len(n) == min(map(len, hits))]
+    if len(hits) != 1:
+        problem = "has more than one file" if hits else "has no file"
+        raise LaunchConfigError(f"{repo} {problem} for '{want or 'GGUF'}'. Add :QUANT for one of these:\n  {names}")
+    files = models[hits[0]]
+    shard = _SHARD_RE.search(files[0].name)
+    if shard and len(files) != int(shard.group(2)) and not split_ok:
+        raise LaunchConfigError(f"{repo} has only {len(files)} of {int(shard.group(2))} parts of {hits[0]}")
+    return tuple(files), want or "GGUF"
+
+
+def _hub_request(url: str, headers: dict[str, str] | None = None) -> urllib.request.Request:
+    req = urllib.request.Request(url, headers={"User-Agent": "chonk-launch", **(headers or {})})
+    if os.environ.get("HF_TOKEN"):
+        # Unredirected: the token must not follow the redirect to the file storage host.
+        req.add_unredirected_header("Authorization", f"Bearer {os.environ['HF_TOKEN']}")
+    return req
+
+
+def _hub_http_error(repo: str, exc: urllib.error.HTTPError) -> LaunchConfigError:
+    if exc.code in (401, 403, 404):
+        return LaunchConfigError(f"Hugging Face has no public file here for {repo} (HTTP {exc.code}). Check the name, or set HF_TOKEN.")
+    return LaunchConfigError(f"Hugging Face answered HTTP {exc.code} for {repo}. Try again later.")
+
+
+def _hub_listing(repo: str) -> list[HubFile]:
+    try:
+        with urllib.request.urlopen(_hub_request(f"{HF_URL}/api/models/{repo}/tree/main?recursive=true"), timeout=30) as resp:
+            entries = json.load(resp)
+        files = [HubFile(e["path"], e.get("size"), (e.get("lfs") or {}).get("oid")) for e in entries if e.get("type") == "file"]
+    except urllib.error.HTTPError as exc:
+        raise _hub_http_error(repo, exc) from exc
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise LaunchConfigError(f"could not read the file list of {repo} from Hugging Face: {exc}") from exc
+    # Names become local paths, so drop anything that could leave the model folder.
+    return [f for f in files if re.fullmatch(r"\w[\w.+ -]*(/\w[\w.+ -]*)*", f.name, re.ASCII) and ".." not in f.name]
+
+
+def free_host_ram(hub: HubModel | None) -> int | None:
+    """Free RAM for the model, after the host table that some packs keep there."""
+    free = read_mem_available_bytes()
+    if free is None or hub is None or hub.host_table is None:
+        return free
+    return max(0, free - (hub.host_table.size or 0))
+
+
+def _free_disk(folder: Path) -> int:
+    return shutil.disk_usage(next(p for p in (folder, *folder.parents) if p.exists())).free
+
+
+def preflight_download(hub: HubModel, plan: LaunchPlan) -> None:
+    """Fail before a long download when the launch cannot work anyway."""
+    if not Path(plan.cmd[0]).is_file():
+        raise LaunchConfigError(f"server binary not found: {plan.cmd[0]} (pass --bin-dir, or run: chonk doctor)")
+    need = 0
+    for f in hub.all_files():
+        have = next((p.stat().st_size for p in (hub.path(f), _part_path(hub.path(f))) if p.exists()), 0)
+        need += max(0, (f.size or 0) - have)
+    free = _free_disk(hub.folder)
+    if need and free < need + GIB:
+        raise LaunchConfigError(
+            f"not enough disk space in {hub.folder}: the download needs {_gib(need)}, {_gib(free)} is free. Pass --models-dir.")
+
+
+def _part_path(path: Path) -> Path:
+    return path.with_name(path.name + ".part")
+
+
+def _verify_file(path: Path, file: HubFile) -> None:
+    """Raise if size or SHA-256 differ. A marker file saves reading an unchanged file again."""
+    stat = path.stat()
+    marker = path.with_name(path.name + ".verified")
+    stamp = f"{file.sha256} {stat.st_size} {stat.st_mtime_ns}"
+    if file.size is not None and stat.st_size != file.size:
+        raise LaunchConfigError(f"{path} has {stat.st_size} bytes instead of {file.size}")
+    if file.sha256 is None:
+        print(f"[chonk] {path.name}: no published SHA-256, so the content was not verified", file=sys.stderr)
+        return
+    if marker.is_file() and marker.read_text(encoding="ascii", errors="replace") == stamp:
+        return
+    print(f"[chonk] checking SHA-256 of {path.name}", file=sys.stderr)
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(8 * _MIB):
+            digest.update(chunk)
+    if digest.hexdigest() != file.sha256:
+        raise LaunchConfigError(f"SHA-256 mismatch for {path}: got {digest.hexdigest()}, expected {file.sha256}")
+    marker.write_text(stamp, encoding="ascii")
+
+
+def _fetch_with_urllib(hub: HubModel, file: HubFile, part: Path) -> None:
+    """Download into a .part file. A later try, or a later run, continues where it stopped."""
+    failures = 0
+    while True:
+        offset = part.stat().st_size if part.exists() else 0
+        if file.size is not None and offset >= file.size:
+            return
+        try:
+            req = _hub_request(hub.url(file), {"Range": f"bytes={offset}-"} if offset else None)
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                if resp.status != 206:
+                    offset = 0  # the server sent the whole file
+                done, shown = offset, time.monotonic()
+                with part.open("ab" if offset else "wb") as out:
+                    while chunk := resp.read(_MIB):
+                        out.write(chunk)
+                        done += len(chunk)
+                        failures = 0
+                        if time.monotonic() - shown > 5:
+                            shown = time.monotonic()
+                            print(f"[chonk] {file.name}: {_gib(done)} of {_gib(file.size)}", file=sys.stderr)
+            if file.size is None or done >= file.size:
+                return
+            problem: Exception = OSError("the connection closed early")
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 and exc.code != 429:
+                raise _hub_http_error(hub.repo, exc) from exc
+            problem = exc
+        except (OSError, http.client.HTTPException) as exc:
+            problem = exc
+        failures += 1
+        if failures >= 5:
+            raise LaunchConfigError(f"download of {file.name} failed: {problem}. Run the same command again to continue.")
+        time.sleep(2 ** failures)
+
+
+def download_hub_model(hub: HubModel) -> None:
+    """Fetch missing files and verify all of them. Nothing unverified gets its final name."""
+    for file in hub.all_files():
+        path, part = hub.path(file), _part_path(hub.path(file))
+        if path.exists():
+            try:
+                _verify_file(path, file)
+            except LaunchConfigError as exc:
+                raise LaunchConfigError(f"{exc}. Delete the file and run the command again.") from exc
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        print(f"[chonk] downloading {file.name} ({_gib(file.size)})", file=sys.stderr)
+        fetched = path
+        try:
+            tool = None if part.exists() else shutil.which("hf") or shutil.which("huggingface-cli")
+            if tool is not None:
+                # The tool resumes on its own, in the .cache folder below staging.
+                staging = hub.folder / ".incoming"
+                ran = subprocess.run([tool, "download", hub.repo, file.name, "--local-dir", str(staging)],
+                                     stdout=subprocess.DEVNULL, check=False)
+                fetched = staging / file.name
+                if ran.returncode != 0 or not fetched.is_file():
+                    print("[chonk] the Hugging Face tool failed, downloading directly", file=sys.stderr)
+                    tool = None
+            if tool is None:
+                fetched = part
+                _fetch_with_urllib(hub, file, part)
+        except KeyboardInterrupt:
+            raise LaunchConfigError("download stopped. Run the same command again to continue.") from None
+        try:
+            _verify_file(fetched, file)
+        except LaunchConfigError as exc:
+            fetched.unlink()
+            raise LaunchConfigError(f"{exc}. The bad download was deleted. Run the command again.") from exc
+        os.replace(fetched, path)
+        marker = fetched.with_name(fetched.name + ".verified")
+        if marker.exists():
+            os.replace(marker, path.with_name(path.name + ".verified"))
+
+
+def find_bin_dir(bin_dir: Path, os_override: str) -> Path:
+    """The default --bin-dir only fits a source build, so commands also look next to the launcher."""
+    if bin_dir != Path("./build/bin"):
+        return bin_dir
+    here = Path(__file__).resolve().parent
+    exe = "llama-server.exe" if detect_os(os_override) == "windows" else "llama-server"
+    return next((d for d in (bin_dir, here / "bin", here / "build" / "bin") if (d / exe).is_file()), bin_dir)
+
+
+def running_server_ctx(host: str, port: int) -> int | None:
+    """Context of one slot of the server at host:port, or None when none answers."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"{client_base_url(host, port)}/props", timeout=1) as resp:
+            ctx = json.load(resp)["default_generation_settings"]["n_ctx"]
+        return int(ctx) if int(ctx) > 0 else None
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         return None
-    repo, include = "<owner>/<repo>", "*.gguf"
-    for i in flags:
-        name, _, value = argv[i].partition("=")
-        if name in ("-hf", "-hfr", "--hf-repo"):
-            m = _HF_REPO_RE.fullmatch(value or (argv[i + 1] if i + 1 < len(argv) else ""))
-            if m:
-                repo = m.group(1)
-                include = f"*{m.group(2)}*.gguf" if m.group(2) else include
+
+
+def endpoint_banner(plan: LaunchPlan, args: argparse.Namespace) -> str:
+    root = client_base_url(args.host, args.port)
+    claude = build_client_config("claude-code", host=args.host, port=args.port, model=args.model, os_name=plan.os_name,
+                                 slot_ctx=_slot_ctx(plan))
     return (
-        f"error: {argv[flags[0]].partition('=')[0]} is not supported, the launcher only opens local GGUF files.\n"
-        "Download the model first, then pass the file:\n"
-        f'  hf download {repo} --include "{include}" --local-dir .\n'
-        "  chonk -m <file>.gguf --preset auto"
+        "[chonk] endpoints, ready when the server reports that it is listening:\n"
+        f"  OpenAI API:    {root}/v1\n"
+        f"  Anthropic API: {root}\n"
+        "[chonk] Claude Code, in a second terminal:\n" + claude["text"]
     )
+
+
+def _probe(cmd: list[str]) -> str | None:
+    """Output of a short read-only command, or None when it is missing or fails."""
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def _has_vulkan_loader(os_name: str) -> bool:
+    if os_name == "windows":
+        return (Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32" / "vulkan-1.dll").is_file()
+    return ctypes.util.find_library("vulkan") is not None
+
+
+def run_doctor(args: argparse.Namespace) -> int:
+    """Check this machine without starting the server or allocating anything on the GPU."""
+    rows: list[tuple[str, str, str]] = []  # status, finding, fix
+
+    def add(ok: bool, finding: str, fix: str = "", *, bad: str = "FAIL") -> None:
+        rows.append(("ok" if ok else bad, finding, "" if ok else fix))
+
+    os_name = detect_os(args.os_override)
+    add(sys.version_info >= (3, 10) and sys.maxsize > 2 ** 32,
+        f"Python {platform.python_version()} ({'64' if sys.maxsize > 2 ** 32 else '32'}-bit)", "Install 64-bit Python 3.10 or newer.")
+    server = args.bin_dir / ("llama-server.exe" if os_name == "windows" else "llama-server")
+    add(server.is_file(), f"llama-server: {server if server.is_file() else f'not found in {args.bin_dir}'}",
+        "Install a release with scripts/install.sh or scripts/install.ps1, or pass --bin-dir with the folder of your build.")
+    vulkan = _has_vulkan_loader(os_name)
+    if args.backend == "vulkan":
+        add(vulkan, f"Vulkan loader: {'found' if vulkan else 'not found'}",
+            "Update the GPU driver." if os_name == "windows" else "Install the loader, for example: sudo apt install libvulkan1")
+    else:
+        out = _probe(["nvidia-smi", "--query-gpu=name,compute_cap,memory.total,driver_version", "--format=csv,noheader,nounits"])
+        if out is None:
+            add(False, "NVIDIA GPU: nvidia-smi is missing or found no GPU",
+                "Install or update the NVIDIA driver (on WSL2, in Windows). Without an NVIDIA GPU use --backend vulkan.")
+        for i, line in enumerate(out.splitlines() if out else []):
+            driver = line.rsplit(",", 1)[-1].strip()
+            try:
+                gpu = parse_nvidia_smi_line(line)
+                vram_gib = gpu.vram_mib / 1024.0
+                add(vram_gib >= 7.5, f"GPU {i}: {gpu.name}, {vram_gib:.1f} GiB VRAM ({classify_vram_tier(vram_gib, small_tiers=True)} "
+                    f"tier), compute {gpu.compute_cap}, driver {driver}", "8 GB of VRAM is the smallest size with settings.", bad="warn")
+                if tuple(int(n) for n in gpu.compute_cap.split(".")) < (7, 5):
+                    add(False, f"GPU {i}: compute capability {gpu.compute_cap} is older than the releases support",
+                        "Use a GPU with 7.5 or newer, or build from source.")
+            except (LaunchConfigError, ValueError):
+                add(False, f"GPU {i}: could not read this nvidia-smi line: {line}", "Pass --vram-gib when you start a model.", bad="warn")
+            if driver.split(".")[0].isdigit() and int(driver.split(".")[0]) < 525:
+                add(False, f"driver {driver} is too old for CUDA 12", "Update the NVIDIA driver.")
+    smallest = min(pack.files[0].size or 0 for pack in MODEL_PACKS)
+    ram = read_mem_available_bytes()
+    add(ram is None or ram >= smallest, f"free RAM: {_gib(ram)}",
+        f"The smallest model pack is {_gib(smallest)}. --preset auto reads experts from disk when RAM is short, which is slower.", bad="warn")
+    try:
+        folder = _models_dir(args)
+        disk = _free_disk(folder)
+        add(disk >= smallest + GIB, f"free disk: {_gib(disk)} for {folder}",
+            f"The smallest model pack is {_gib(smallest)}. Free some space or pass --models-dir.", bad="warn")
+    except (LaunchConfigError, OSError) as exc:
+        add(False, f"model folder: {exc}", "Pass --models-dir with a folder on a large drive.", bad="warn")
+    nvcc = shutil.which("nvcc")
+    rows.append(("info", f"CUDA toolkit: {nvcc or 'not found'} (only needed to build from source)", ""))
+    if args.backend != "vulkan":
+        rows.append(("info", f"Vulkan loader: {'found' if vulkan else 'not found'} (only needed for --backend vulkan)", ""))
+
+    print("chonk doctor")
+    for status, finding, fix in rows:
+        print(f"  [{status:<4}] {finding}" + (f"\n         fix: {fix}" if fix else ""))
+    failed = sum(status == "FAIL" for status, _, _ in rows)
+    print(f"{failed} problem(s) to fix before a model can start." if failed else "Ready. Start a model with: chonk run nemochonk")
+    return 1 if failed else 0
 
 
 def _np_arg(value: str) -> int:
@@ -2760,13 +3248,20 @@ def _np_arg(value: str) -> int:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    hf_error = hf_download_error(sys.argv[1:] if argv is None else argv)
+    hf_error = unsupported_hf_flag(sys.argv[1:] if argv is None else argv)
     if hf_error is not None:
         print(hf_error, file=sys.stderr)
         raise SystemExit(2)
     p = argparse.ArgumentParser(
-        description="Cross-platform chonk.cpp v2 launcher (Linux + Windows, 8GB-96GB CUDA & 12GB Vulkan)."
+        description="Cross-platform chonk.cpp launcher (Linux + Windows, 8GB-96GB CUDA & 12GB Vulkan).",
+        epilog=COMMAND_HELP, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    p.add_argument("words", nargs="*", metavar="COMMAND", help="Optional: run, serve, doctor or clients (see below)")
+    p.add_argument("-hf", "-hfr", "--hf-repo", dest="hf_repo", default=None, metavar="REPO[:QUANT]",
+                   help="Same as the run command: download a GGUF from Hugging Face if needed, then start it")
+    p.add_argument("--models-dir", type=Path, default=None,
+                   help="Folder for downloaded models (default: $CHONK_MODELS_DIR, else ~/.cache/chonk/models)")
+    p.add_argument("--no-draft", action="store_true", help="With run or -hf: do not download or use the pack's draft model")
     p.add_argument("--bin-dir", type=Path, default=Path("./build/bin"), help="Directory containing llama-server binary")
     p.add_argument("-m", "--model", type=Path, default=None,
                    help="Path to target GGUF model (required, except with --print-client-config alone)")
@@ -2901,10 +3396,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--json", action="store_true", help="Emit JSON launch plan")
     p.add_argument("--json-out", type=Path, default=None, help="Write JSON launch plan to file")
     p.add_argument("--skip-ram-check", action="store_true", help="Launch even if free host RAM looks too small for the model")
-    args = p.parse_args(argv)
+    # Installed shims put --bin-dir before the command, so commands and flags can come in any order.
+    args = p.parse_intermixed_args(argv)
+    _apply_command(p, args)
+    if args.command == "doctor":
+        return args
     if args.mmproj_on_demand and args.mmproj is None:
         p.error("--mmproj-on-demand requires --mmproj")
-    if args.model is None and not _client_config_only(args):
+    if args.model is None and args.hub_spec is None and not _client_config_only(args):
         p.error("the following arguments are required: -m/--model")
     return args
 
@@ -2915,74 +3414,102 @@ def _client_config_only(args: argparse.Namespace) -> bool:
     return args.print_client_config is not None and not wants_plan
 
 
+def _plan_from_args(args: argparse.Namespace, hub: HubModel | None, *, plan_only: bool) -> LaunchPlan:
+    plan = create_launch_plan(
+        bin_dir=args.bin_dir,
+        model=args.model,
+        draft=args.draft,
+        mmproj=args.mmproj,
+        no_mmproj_offload=args.no_mmproj_offload,
+        mmproj_on_demand=args.mmproj_on_demand,
+        backend=args.backend,
+        os_override=args.os_override,
+        model_family=args.model_family,
+        vram_gib=args.vram_gib,
+        vram_tier=args.vram_tier,
+        gpu_index=args.gpu_index,
+        n_parallel=args.n_parallel,
+        ctx=args.ctx,
+        ubatch=args.ubatch,
+        threads=args.threads,
+        spec_depth=args.spec_depth,
+        cache_mib=args.cache_mib,
+        cache_ram_mib=args.cache_ram_mib,
+        vulkan_gpu_moe_layers=args.vulkan_gpu_moe_layers,
+        force_cmoe=args.force_cmoe,
+        experimental_prefetch=args.experimental_prefetch,
+        experimental_sniper=args.experimental_sniper,
+        disk_stream=args.disk_stream,
+        pin_experts=args.pin_experts,
+        ludicrous=args.ludicrous,
+        no_warmup=args.no_warmup,
+        jinja=args.jinja,
+        temp=args.temp,
+        host=args.host,
+        port=args.port,
+        dry_run=args.dry_run,
+        preset=args.preset,
+        moe_cache_bias=args.moe_cache_bias,
+        sparse_down=args.sparse_down,
+        # A printed plan may be meant for another machine, so only a real launch looks at free RAM.
+        available_ram_bytes=(
+            free_host_ram(hub)
+            if args.preset is not None and not plan_only and not args.skip_ram_check else None
+        ),
+        spec_type=args.spec_type,
+        cache_type_k_idx=args.cache_type_k_idx,
+        suffix_anchor=args.suffix_anchor,
+        phase_pure_waves=args.phase_pure_waves,
+        hetero_moe=args.hetero_moe,
+        compact_qsa=args.compact_qsa,
+    )
+    return plan if hub is None else hub.finish_plan(plan)
+
+
+def _slot_ctx(plan: LaunchPlan) -> int | None:
+    """Context of one slot, which is what a client can use."""
+    total_ctx = int(plan.cmd[plan.cmd.index("-c") + 1])
+    return total_ctx // plan.profile.default_n_parallel if total_ctx > 0 else None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.command in ("run", "serve", "doctor") or args.hub_spec is not None:
+        args.bin_dir = find_bin_dir(args.bin_dir, args.os_override)
+    if args.command == "doctor":
+        return run_doctor(args)
     client_config: dict[str, str] | None = None
+    hub: HubModel | None = None
     try:
         if args.print_client_config is not None:
             client_config = build_client_config(
                 args.print_client_config, host=args.host, port=args.port, model=args.model,
                 os_name=detect_os(args.os_override),
-                slot_ctx=args.ctx // (args.n_parallel or 1) if args.ctx else None,
+                slot_ctx=(
+                    args.ctx // (args.n_parallel or 1) if args.ctx
+                    else running_server_ctx(args.host, args.port) if args.command == "clients" else None
+                ),
             )
             if _client_config_only(args):
                 print(client_config["text"])
                 return 0
         plan_only = args.dry_run or args.print_cmd or client_config is not None
-        plan = create_launch_plan(
-            bin_dir=args.bin_dir,
-            model=args.model,
-            draft=args.draft,
-            mmproj=args.mmproj,
-            no_mmproj_offload=args.no_mmproj_offload,
-            mmproj_on_demand=args.mmproj_on_demand,
-            backend=args.backend,
-            os_override=args.os_override,
-            model_family=args.model_family,
-            vram_gib=args.vram_gib,
-            vram_tier=args.vram_tier,
-            gpu_index=args.gpu_index,
-            n_parallel=args.n_parallel,
-            ctx=args.ctx,
-            ubatch=args.ubatch,
-            threads=args.threads,
-            spec_depth=args.spec_depth,
-            cache_mib=args.cache_mib,
-            cache_ram_mib=args.cache_ram_mib,
-            vulkan_gpu_moe_layers=args.vulkan_gpu_moe_layers,
-            force_cmoe=args.force_cmoe,
-            experimental_prefetch=args.experimental_prefetch,
-            experimental_sniper=args.experimental_sniper,
-            disk_stream=args.disk_stream,
-            pin_experts=args.pin_experts,
-            ludicrous=args.ludicrous,
-            no_warmup=args.no_warmup,
-            jinja=args.jinja,
-            temp=args.temp,
-            host=args.host,
-            port=args.port,
-            dry_run=args.dry_run,
-            preset=args.preset,
-            moe_cache_bias=args.moe_cache_bias,
-            sparse_down=args.sparse_down,
-            # A printed plan may be meant for another machine, so only a real launch looks at free RAM.
-            available_ram_bytes=(
-                read_mem_available_bytes()
-                if args.preset is not None and not plan_only and not args.skip_ram_check else None
-            ),
-            spec_type=args.spec_type,
-            cache_type_k_idx=args.cache_type_k_idx,
-            suffix_anchor=args.suffix_anchor,
-            phase_pure_waves=args.phase_pure_waves,
-            hetero_moe=args.hetero_moe,
-            compact_qsa=args.compact_qsa,
-        )
+        if args.hub_spec is not None:
+            hub = resolve_hub_model(args.hub_spec, args, offline=plan_only)
+            args.model = hub.path(hub.files[0])
+            if hub.draft is not None:
+                args.draft = hub.path(hub.draft)
+        plan = _plan_from_args(args, hub, plan_only=plan_only)
+        if hub is not None and not plan_only:
+            # The first plan caught bad flags and a missing GPU. Now the header can size the real one.
+            preflight_download(hub, plan)
+            download_hub_model(hub)
+            plan = _plan_from_args(args, hub, plan_only=plan_only)
         if client_config is not None:
             # The plan knows the final context, so the settings can name it.
-            total_ctx = int(plan.cmd[plan.cmd.index("-c") + 1])
             client_config = build_client_config(
                 args.print_client_config, host=args.host, port=args.port, model=args.model, os_name=plan.os_name,
-                slot_ctx=total_ctx // plan.profile.default_n_parallel if total_ctx > 0 else None,
+                slot_ctx=_slot_ctx(plan),
             )
     except LaunchConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -3002,6 +3529,8 @@ def main(argv: list[str] | None = None) -> int:
     payload = plan_to_dict(plan)
     if client_config is not None:
         payload["client_config"] = client_config
+    if hub is not None:
+        payload["download"] = hub.to_dict()
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -3009,11 +3538,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(payload, indent=2))
     elif args.dry_run or args.print_cmd:
+        if hub is not None:
+            print(hub.describe())  # comment lines, so the output can still be pasted into a shell
         print(format_shell_command(plan))
         if client_config is not None:
             print("\n" + client_config["text"])
     elif client_config is not None:
         print(client_config["text"])
+
+    if (args.command in ("run", "serve") or hub is not None) and client_config is None and not args.json:
+        print(endpoint_banner(plan, args), file=sys.stderr)
 
     if plan_only:
         return 0
@@ -3027,7 +3561,7 @@ def main(argv: list[str] | None = None) -> int:
                 draft=args.draft,
                 mmproj=args.mmproj,
                 no_mmproj_offload=args.no_mmproj_offload,
-                available_bytes=read_mem_available_bytes(),
+                available_bytes=free_host_ram(hub),
             )
         except LaunchConfigError as exc:
             print(f"error: {exc}", file=sys.stderr)

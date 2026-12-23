@@ -36,6 +36,7 @@ PORT="${CHONK_PORT:-8080}"
 HOST="${CHONK_HOST:-127.0.0.1}"
 THREADS="${CHONK_THREADS:-}"
 N_PARALLEL="${CHONK_NP:-}"
+HF_REPO=""
 DRY_RUN=0
 PRINT_CMD=0
 JSON_OUT=0
@@ -47,6 +48,7 @@ Usage: run_chonk.sh --model PATH [options]
 
 Options:
   -m, --model PATH          Target GGUF model path (or set CHONK_MODEL)
+  -hf, --hf-repo REPO:QUANT Download the model from Hugging Face if needed
   -md, --draft PATH         Optional draft/MTP GGUF model (or set CHONK_DRAFT)
   --bin-dir PATH            Directory containing llama-server (default: ../llama_src/build/bin)
   --backend cuda|vulkan     Backend (default: cuda)
@@ -88,20 +90,26 @@ while [[ $# -gt 0 ]]; do
     --print-cmd) PRINT_CMD=1; shift ;;
     --json) JSON_OUT=1; shift ;;
     -h|--help) usage; exit 0 ;;
-    # The launcher explains how to download the model, and exits with 2.
+    -hf|-hfr|--hf-repo) HF_REPO="$2"; shift 2 ;;
+    -hf=*|-hfr=*|--hf-repo=*) HF_REPO="${1#*=}"; shift ;;
+    # The launcher explains which option to use instead, and exits with 2.
     -hf*|--hf*) exec "${PY_BIN}" -B "${LAUNCHER}" "$@" ;;
     *) EXTRA_ARGS+=("$1"); shift ;;
   esac
 done
 
-if [[ -z "${MODEL_PATH}" ]]; then
-  echo "error: --model PATH (or CHONK_MODEL) is required" >&2
+if [[ -n "${HF_REPO}" ]]; then
+  MODEL_ARGS=("-hf" "${HF_REPO}")
+elif [[ -n "${MODEL_PATH}" ]]; then
+  MODEL_ARGS=("--model" "${MODEL_PATH}")
+else
+  echo "error: --model PATH (or CHONK_MODEL) or -hf OWNER/REPO:QUANT is required" >&2
   exit 2
 fi
 
 ARGS=(
   "--bin-dir" "${BIN_DIR}"
-  "--model" "${MODEL_PATH}"
+  "${MODEL_ARGS[@]}"
   "--backend" "${BACKEND}"
   "--os" "linux"
   "--model-family" "${MODEL_FAMILY}"

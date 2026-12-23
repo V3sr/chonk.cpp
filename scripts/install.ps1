@@ -10,6 +10,7 @@ param(
     [string]$InstallDir = "",
     [string]$Repo = "V3sr/chonk.cpp",
     [double]$VramGib = 0,
+    [switch]$NoPath,
     [switch]$DryRun,
     [switch]$Help
 )
@@ -28,6 +29,7 @@ Options:
   -InstallDir PATH            Install directory (default: %LOCALAPPDATA%\chonk)
   -Repo OWNER/REPO            GitHub repository (default: V3sr/chonk.cpp)
   -VramGib GIB                Optional VRAM override in GiB
+  -NoPath                     Do not add chonk to the user PATH
   -DryRun                     Show resolved URLs, backend, and commands without downloading
   -Help                       Show help
 "@
@@ -143,20 +145,28 @@ if ($DryRun) {
     Write-Host "[dry-run] install_dir=$InstallDir"
     Write-Host "[dry-run] shim_path=$shimCmdPath"
     Write-Host "chonk --model D:\models\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"
+    Write-Host "chonk run nemochonk   # v3.0 and later: downloads the model, then starts it"
     $ErrorActionPreference = $prevErrorAction
     return
 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$pyCmd = Get-Command python -ErrorAction SilentlyContinue
-if (-not $pyCmd) { $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
-if (-not $pyCmd) {
+# Run each candidate: "python" can be the Microsoft Store stub, which only prints a message.
+$pyExe = $null
+foreach ($pyCmd in (Get-Command python, python3 -CommandType Application -ErrorAction SilentlyContinue)) {
+    try {
+        $pyOk = & $pyCmd.Source -c "import sys; print(sys.version_info >= (3, 10) and sys.maxsize > 2**32)" 2>$null
+    } catch {
+        $pyOk = ""
+    }
+    if ("$pyOk".Trim() -eq "True") { $pyExe = $pyCmd.Source; break }
+}
+if (-not $pyExe) {
     $ErrorActionPreference = $prevErrorAction
     [Net.ServicePointManager]::SecurityProtocol = $prevTls
-    throw "Python 3 is required on PATH to run chonk_launch.py."
+    throw "64-bit Python 3.10 or newer is required on PATH to run chonk."
 }
-$pyExe = $pyCmd.Source
 
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("chonk_install_" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
@@ -251,7 +261,7 @@ exit /b %ERRORLEVEL%
     $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
     if (-not $userPath) { $userPath = "" }
     $pathParts = $userPath.Split(";") | Where-Object { $_ -ne "" }
-    if ($pathParts -notcontains $shimBinDir) {
+    if (-not $NoPath -and $pathParts -notcontains $shimBinDir) {
         $newPath = if ($userPath) { "$userPath;$shimBinDir" } else { $shimBinDir }
         [Environment]::SetEnvironmentVariable("PATH", $newPath, "User")
         $env:PATH = "$env:PATH;$shimBinDir"
@@ -262,8 +272,14 @@ exit /b %ERRORLEVEL%
     Write-Host "Installed chonk.cpp ($effBackend, GPU: $gpuName, $vramLabel GiB) to $InstallDir"
     Write-Host "CLI shim installed at $shimCmdPath"
     Write-Host ""
-    Write-Host "Run with 1 line:"
-    Write-Host "chonk --model D:\models\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"
+    if (Select-String -LiteralPath (Join-Path $installFull "chonk_launch.py") -Pattern "^MODEL_PACKS" -Quiet) {
+        Write-Host "Check this machine, then download and start a model:"
+        Write-Host "chonk doctor"
+        Write-Host "chonk run nemochonk"
+    } else {
+        Write-Host "Run with 1 line:"
+        Write-Host "chonk --model D:\models\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"
+    }
 } finally {
     $ErrorActionPreference = $prevErrorAction
     [Net.ServicePointManager]::SecurityProtocol = $prevTls

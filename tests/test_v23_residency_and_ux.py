@@ -395,17 +395,13 @@ def test_np_64(cascade, capsys):
 # ---------------------------------------------------------------- command line and recipes
 
 
-@pytest.mark.parametrize(("args", "command"), [
-    (["-hf", "me/Pack-GGUF:Q5_K_M"], 'hf download me/Pack-GGUF --include "*Q5_K_M*.gguf"'),
-    (["--port", "1", "--hf-repo=me/Pack"], 'hf download me/Pack --include "*.gguf"'),
-    (["-hft", "secret-token"], "hf download <owner>/<repo>"),
-])
-def test_hf_flags_fail_with_instructions(args, command, capsys):
+@pytest.mark.parametrize("args", [["-hft", "secret-token"], ["-hftsecret-token"], ["--hf-token=secret-token"]])
+def test_other_hf_flags_fail_with_instructions(args, capsys):
     with pytest.raises(SystemExit) as exc:
         cl.main(args)
     out = capsys.readouterr()
     assert exc.value.code == 2 and out.out == ""
-    assert command in out.err and "chonk -m <file>.gguf --preset auto" in out.err
+    assert "hf download OWNER/REPO" in out.err and "chonk -m FILE.gguf --preset auto" in out.err
     assert "secret-token" not in out.err
 
 
@@ -413,8 +409,10 @@ def test_hf_flags_fail_with_instructions(args, command, capsys):
 def test_run_chonk_passes_hf_to_the_launcher():
     env = {**os.environ, "PYTHON_BIN": sys.executable}
     run = subprocess.run(
-        ["bash", str(ROOT / "scripts/run_chonk.sh"), "-hf", "me/Pack"], env=env, capture_output=True, text=True)
-    assert run.returncode == 2 and "hf download me/Pack" in run.stderr
+        ["bash", str(ROOT / "scripts/run_chonk.sh"), "--port", "8123", "-hf", "me/Pack:Q6_K", "--dry-run"],
+        env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert "huggingface.co/me/Pack/" in run.stdout and "--port 8123" in run.stdout
 
 
 def test_dry_run_says_that_it_assumed_a_gpu(cascade, capsys):

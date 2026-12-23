@@ -295,7 +295,7 @@ def test_install_sh_dry_run_and_fail_closed_checksum(
     # Confirm fail-closed SHA-256 verification logic exists in install.sh
     text = INSTALL_SH.read_text(encoding="utf-8")
     assert "SHA256 mismatch" in text
-    assert 'if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]' in text
+    assert 'if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]' in text
 
 
 # ---------------------------------------------------------------------------

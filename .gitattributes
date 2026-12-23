@@ -3,6 +3,10 @@ docs/receipts/rtx3090_v2_*.json -text whitespace=cr-at-eol
 # Blank context lines in a patch are a single space, so do not flag them as trailing whitespace.
 patches/*.patch text eol=lf whitespace=-blank-at-eol
 *.sh text eol=lf
+# Files that ship to users or are piped into a shell keep LF on every platform.
+chonk_launch.py text eol=lf
+scripts/install.ps1 text eol=lf
+docs/CLIENTS.md text eol=lf
 
 # Notebook, figure and trace generators, and release verification.
 release_bundle/*.ipynb linguist-documentation
