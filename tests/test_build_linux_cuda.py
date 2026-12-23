@@ -20,10 +20,11 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD_LINUX_SH = ROOT / "scripts" / "build_linux_cuda.sh"
 PINNED_SHA = "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
 RELEASE_ARCHS = "75;80;86;89;120a-real"
-PATCH = ROOT / "patches" / "chonk-v2.2.patch"
-ENGINE_COMMIT = "27294394440d4a0d3b90b01cd592a6efb2e053d5"
+PATCH = ROOT / "patches" / "chonk-v2.3.patch"
+ENGINE_COMMIT = "80cdf04eabbe6077debf7a4d00ac4fe74be75f92"
 # Every version flag older commands may use. All of them build the one engine patch.
-VERSION_FLAGS = ("--v1.2", "--v2", "--v2.0", "--v2.1", "--v2.2", "--low-ram")
+DEPRECATED_FLAGS = ("--v1.2", "--v2", "--v2.0", "--v2.1", "--v2.2")
+VERSION_FLAGS = (*DEPRECATED_FLAGS, "--v2.3", "--low-ram")
 
 BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(sys.platform == "win32" or BASH is None, reason="POSIX bash test")
@@ -114,22 +115,22 @@ def test_every_build_applies_the_single_patch(tmp_path: Path) -> None:
     plain = _run(tmp_path, gpu_caps=["8.6"])
     applies = [line for line in _cmd_lines(_ok(plain)) if " apply " in line]
     assert len(applies) == 1
-    assert applies[0].endswith("patches/chonk-v2.2.patch")
+    assert applies[0].endswith("patches/chonk-v2.3.patch")
     assert "--whitespace=error" in applies[0]
     assert "deprecated" not in plain.stderr
 
-    # The version flags print the same steps. Only the v1.x names warn.
+    # The version flags print the same steps. Only the names of older releases warn.
     for flag in VERSION_FLAGS:
         result = _run(tmp_path, flag, gpu_caps=["8.6"])
         assert _ok(result) == _ok(plain), flag
-        assert (f"warning: {flag} is deprecated" in result.stderr) == (flag in ("--v1.2", "--v2")), flag
+        assert (f"warning: {flag} is deprecated" in result.stderr) == (flag in DEPRECATED_FLAGS), flag
 
 
 def test_step_order_fetch_patch_configure_build(tmp_path: Path) -> None:
     cmds = _cmd_lines(_ok(_run(tmp_path, gpu_caps=["8.6"])))
     idx = {
         "fetch": next(i for i, c in enumerate(cmds) if " fetch " in c),
-        "patch": next(i for i, c in enumerate(cmds) if "chonk-v2.2.patch" in c),
+        "patch": next(i for i, c in enumerate(cmds) if "chonk-v2.3.patch" in c),
         "configure": next(i for i, c in enumerate(cmds) if c.startswith("+ cmake -S ")),
         "build": next(i for i, c in enumerate(cmds) if c.startswith("+ cmake --build ")),
     }
@@ -145,9 +146,9 @@ def test_no_fetch_skips_git(tmp_path: Path) -> None:
     assert any(c.startswith("+ cmake -S ") for c in cmds)
     # The tree may not be ours, so it is not labelled with the chonk engine commit.
     assert "LLAMA_BUILD_COMMIT" not in _configure_line(cmds)
-    v22 = _cmd_lines(_ok(_run(tmp_path, "--no-fetch", "--v2.2", gpu_caps=["8.6"])))
-    assert not any(c.startswith("+ git ") for c in v22)
-    assert f"-DLLAMA_BUILD_COMMIT={ENGINE_COMMIT}" in _configure_line(v22)
+    v23 = _cmd_lines(_ok(_run(tmp_path, "--no-fetch", "--v2.3", gpu_caps=["8.6"])))
+    assert not any(c.startswith("+ git ") for c in v23)
+    assert f"-DLLAMA_BUILD_COMMIT={ENGINE_COMMIT}" in _configure_line(v23)
 
 
 @pytest.mark.parametrize(
@@ -327,7 +328,7 @@ def test_native_build_warns_about_host_isa_sigill_risk(tmp_path: Path) -> None:
     assert "warning: native CPU build" not in explicit.stderr
 
 
-@pytest.mark.parametrize("flags", [[], ["--v2.0"], ["--v2.1"], ["--v2.2"]])
+@pytest.mark.parametrize("flags", [[], ["--v2.0"], ["--v2.1"], ["--v2.2"], ["--v2.3"]])
 def test_chonk_cuda_flags(tmp_path: Path, flags: list[str]) -> None:
     cfg = _configure_line(_ok(_run(tmp_path, *flags, "--portable", "--cuda-archs", "all", gpu_caps=["8.6"])))
     assert f"-DLLAMA_BUILD_COMMIT={ENGINE_COMMIT}" in cfg
@@ -428,13 +429,13 @@ def test_patch_rerun_guard_and_corruption_checks(tmp_path: Path) -> None:
     _clone_pinned_worktree(repo, src)
     first = _run_prepare(tmp_path, src)
     assert first.returncode == 0, first.stderr
-    assert "Applied: chonk-v2.2.patch" in first.stdout.splitlines()
+    assert "Applied: chonk-v2.3.patch" in first.stdout.splitlines()
     patched = git_diff(src)
     assert patched
 
     second = _run_prepare(tmp_path, src)
     assert second.returncode == 0, second.stderr
-    assert "Already applied: chonk-v2.2.patch" in second.stdout.splitlines()
+    assert "Already applied: chonk-v2.3.patch" in second.stdout.splitlines()
     assert git_diff(src) == patched
 
     # 2. A tree with only some patched files must be rejected, not half-built.

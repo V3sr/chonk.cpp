@@ -1,4 +1,4 @@
-"""CPU-only tests for the engine patch: patches/chonk-v2.2.patch over the pinned llama.cpp base.
+"""CPU-only tests for the engine patch: patches/chonk-v2.3.patch over the pinned llama.cpp base.
 
 Zero GPU usage, zero network calls. The apply test needs a local llama.cpp checkout
 that contains the pinned commit (CHONK_LLAMA_SRC or ./llama_src).
@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 PINNED_BASE_COMMIT = "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
-PATCH = ROOT / "patches" / "chonk-v2.2.patch"
+PATCH = ROOT / "patches" / "chonk-v2.3.patch"
 
 
 @pytest.fixture(scope="module")
@@ -246,6 +246,17 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "CHONK_CPU_SPARSE_DOWN",
         "GPU sparse ffn_down is active for",
         "CHONK_GPU_SPARSE_DOWN=1 has no effect, staying dense",
+    ),
+    "v2.3-opt-ins": (
+        "CHONK_GDP3_V3",
+        "CHONK_GDP_CONV_FUSE_V2",
+        "CHONK_SWEEP_SHARED_OVERLAP",
+        "CHONK_SWEEP_FULL_TAIL",
+        "CHONK_SM120A_MXFP4_TC_FP4",
+        "CHONK_HETERO_MOE",
+        "CHONK_PHASE_PURE_WAVES",
+        "CHONK_QSA_COMPACT",
+        "--cache-type-k-idx",
     ),
 }
 

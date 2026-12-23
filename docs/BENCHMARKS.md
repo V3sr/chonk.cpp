@@ -1,4 +1,85 @@
-# chonk.cpp v2.1 & v2.0 benchmarks
+# chonk.cpp v2.3, v2.1 & v2.0 benchmarks
+
+## v2.3 prefill and serving update (RTX 5090 & RTX 3090)
+
+Engine commit `80cdf04eabbe6077debf7a4d00ac4fe74be75f92` (`v2.3-rc1`), NemoChonk-Nano-95B-A7B `Q8_0-MXFP4`. Every v2.3 kernel below is off by default. The v2.1 settings ran on the same v2.3 build with the new kernels off.
+
+### RTX 5090 32 GB prefill (Linux, PCIe 5.0 x16, driver 595.91.07)
+
+| Settings (same machine, 0 errors) | PP16K (tok/s) | PP32K (tok/s) | PP32K vs v2.1 | Expert time at PP32K (ms) | 16/16 Exact | PP32K KL | Swept KL, 3 windows |
+| - | - | - | - | - | - | - | - |
+| v2.1 exact `Q8_0` (reference) | 8,722.77 | 9,702.82 | n/a | 1,180.4 | reference | reference | reference |
+| v2.1 MXFP8 + BF16 `gdp3_v2` | 10,149.73 | 11,619.94 | baseline | 1,082.8 | 16/16 | 0.000000 | n/a |
+| v2.3 exact `gdp3_v3` + `shared_overlap` + `full_tail` | 11,109.43 | 12,086.09 | +4.0% | 1,088.6 | 16/16 | 0.000000 | 0.000004 |
+| v2.3 BF16 `gdp3_v3` + both + 3-stage `mxf8f6f4` | 11,974.01 | **13,354.72** | **+14.9%** | 801.7 | 16/16 | 0.000000 | 0.000003 |
+| v2.3 BF16 `gdp3_v3` + both + 3-stage `m16n8k64` `mxf4nvf4` | 12,809.62 | **14,212.48** | **+22.3%** | **662.3** | 16/16 | 0.000000 | 0.000002 |
+
+*In the v2.3 rows, exact and BF16 describe GDP only. All three v2.3 rows keep MXFP8 on. KL compares the top 64 next-token probabilities with the reference. The three swept windows (two 8K, one 16K) used synthetic text because `wiki.test.raw` was not on that host, so they are not WikiText-2 results. Both v2.3 Blackwell results are above Strata's published 10,116 tok/s (+32.0% and +40.5%), which came from a different host and prompt. The v2.1 settings reached 12,809 tok/s on the faster host in the v2.1 section below, so compare gains only within one table.*
+
+Settings for the v2.3 rows, on top of the v2.1 prefill settings:
+
+- All three: `CHONK_GDP3_V3=1 CHONK_GDP_CONV_FUSE_V2=1 CHONK_SWEEP_SHARED_OVERLAP=1 CHONK_SWEEP_FULL_TAIL=1`
+- `mxf8f6f4`: add `CHONK_SM120A_MXFP4_TC=1`
+- `mxf4nvf4`: add `CHONK_SM120A_MXFP4_TC=1 CHONK_SM120A_MXFP4_TC_FP4=1`
+
+`chonk_launch.py` removes an inherited `CHONK_SM120A_MXFP4_TC` and sets it to 0, so the last two rows need `llama-server` directly.
+
+### RTX 5090 single user
+
+The `W<=32` adaptive suffix (`CHONK_ADAPTIVE_SUFFIX_W=1`) returned the same tokens as the control on all five prompts, with 0 errors. Both runs matched the archived greedy hashes on the two code edits only (2/5).
+
+| Prompt | Control (tok/s) | Adaptive suffix (tok/s) | Change |
+| - | - | - | - |
+| Cold | 153.46 | 158.66 | +3.4% |
+| Warm | 205.79 | 215.73 | +4.8% |
+| Novel Rust | 140.12 | 145.31 | +3.7% |
+| Code Edit 1 | 326.34 | 325.24 | -0.3% |
+| Code Edit 2 | 690.17 | 712.76 | +3.3% |
+
+*One pass per prompt. The run also set `CHONK_FATE_PREFETCH=1`, but the engine ignores it while the normal MoE prefetch is on, as it was here. Expert transfers fell from 49.41 to 46.33 MiB per token (-6.2%) and the cache hit rate rose from 89.62% to 90.41%. Those two counters are not like for like, because the control also served extra 4K prompts.*
+
+### RTX 5090 serving
+
+| Mode | Slots | Output (tok/s) | Mixed batches | Mixed batches avoided | Peak VRAM (MiB) |
+| - | - | - | - | - | - |
+| Default | 32 | **715.56** | 1 | 0 | 22,550 |
+| `--phase-pure-waves` | 32 | 481.74 | 0 | 38 | 22,600 |
+| `--phase-pure-waves` | 64 | 324.45 | 0 | 58 | 20,620 |
+
+*0 errors, 128 output tokens per request. The 64-slot run used a smaller expert cache (11,264 instead of 14,336 MiB) and has no default run to compare with. Phase-pure batches are meant for long prefills next to active decodes, which this short-prompt test does not measure. They stay off by default.*
+
+### RTX 3090 24 GB (Windows 11)
+
+| Settings (same machine, 0 errors) | PP32K run 1 | PP32K run 2 | Best vs control |
+| - | - | - | - |
+| v2.1 exact settings (control) | 4,016.40 | 4,014.10 | baseline |
+| v2.3 exact `gdp3_v3` | 3,964.80 | 4,241.63 | +5.6% |
+| v2.3 exact `gdp3_v3` + `shared_overlap` + `full_tail` | 4,147.30 | 4,012.82 | +3.3% |
+| v2.3 BF16 `gdp3_v3` + `shared_overlap` + `full_tail` | 4,316.15 | **4,331.67** | **+7.85%** |
+
+*Prompt tok/s. The two exact v2.3 rows varied by 3% to 7% between runs, and each had one run at or below the control. Only the BF16 row was faster in both. The top-64 KL on a 4K text probe was 0.000002 for exact `gdp3_v3` and 0.000004 for BF16, with the same top token. The script's WikiText-2 paths do not exist on this machine and it then falls back to repeated synthetic text, so we do not count these as WikiText-2 results.*
+
+**`gdp3_v3` microbenchmark:** The two-pass WY kernel ran 1.683x faster than `gdp3_v2` in exact mode (3.749 to 2.227 ms, 6.78e-6 relative L2 error) and 1.575x faster in compensated BF16 mode (3.466 to 2.200 ms, 7.30e-6). The BF16 error is 416x smaller than in `gdp3_v2`.
+
+| Prompt | Default (tok/s) | `--hetero-moe` + adaptive suffix (tok/s) | Change |
+| - | - | - | - |
+| Cold | 72.78 | 60.21 | -17.3% |
+| Warm | 86.97 | 88.70 | +2.0% |
+| Novel Rust | 61.84 | **74.22** | **+20.0%** |
+| Code Edit 1 | 115.78 | 118.82 | +2.6% |
+| Code Edit 2 | **231.36** | 226.47 | -2.1% |
+
+*One pass per prompt. The default matched all five archived greedy hashes. HeteroMoE computes some cache misses on the CPU and is not guaranteed bit-exact. `CHONK_FATE_PREFETCH=1` was set here too, and the server log says it had no effect.*
+
+**Phase-pure canary (`-np 4`):** A 4,096-token prompt ran next to two decode requests with 0 mixed batches, 6 avoided and 4 bulk prefill batches. The first request's code word was still correct afterwards. `GET /chonk_stats` returned the cache, prefill and batch counters.
+
+### Compatibility and evidence
+
+- **Qwen4 index type:** `-ctkidx` sets the type of the sparse attention index. The default, `auto`, uses `q8_0` when `-ctk` is below 8 bits. Before v2.3 the index used the same low-bit type as `-ctk`. To restore a state saved that way, pass the old type, for example `-ctk q4_0 -ctkidx q4_0`.
+- **Issue #9 is still open.** These runs do not cover the long-session failure.
+- **Receipts:** All RTX 5090 numbers are in [v23_rc1_rtx5090_evidence.json](receipts/v23_rc1_rtx5090_evidence.json). For the RTX 3090, [v23_rc1_rtx3090_phase_pure_canary.json](receipts/v23_rc1_rtx3090_phase_pure_canary.json) covers the canary only. The RTX 3090 prefill and decode rates come from server logs that are not in this repository. Its microbenchmark, KL and hash results come from the run report and have no archived receipt.
+
+---
 
 ## v2.1 prefill and serving update (RTX 5090 & RTX 3090)
 
@@ -246,7 +327,7 @@ Contributed Linux `sm_89` measurements by `carteakey` on a personal desktop: NVI
 
 ### What Strata measured
 
-Against chonk.cpp v2.0, Strata led on PP32K on all three GPUs. On the 5090, Ultra reported 10,116.3 prompt tok/s and v2.0 measured 3,852.05. v2.1 measured 12,809.03 on the 5090 and 3,912.38 on the 3090; v2.1 has no 4090 run. The teams used different prompts and packs on different hosts.
+Against chonk.cpp v2.0, Strata led on PP32K on all three GPUs. On the 5090, Ultra reported 10,116.3 prompt tok/s and v2.0 measured 3,852.05. v2.1 measured 12,809.03 on the 5090 and 3,912.38 on the 3090; v2.1 has no 4090 run. The opt-in v2.3 kernels reached 14,212.48 and 4,331.67. The teams used different prompts and packs on different hosts.
 
 | Engine | Workload | RTX 5090 | RTX 4090 | RTX 3090 |
 | - | - | - | - | - |
@@ -258,6 +339,7 @@ Against chonk.cpp v2.0, Strata led on PP32K on all three GPUs. On the 5090, Ultr
 | chonk.cpp v2.0 | Concurrent C32 (aggregate) | 733.5 | 443.8 | 431.8 |
 | chonk.cpp v2.0 | PP32K | 3,852 | 2,565 | 2,081 |
 | chonk.cpp v2.1 | PP32K | **12,809** | n/a | **3,912** |
+| chonk.cpp v2.3 (opt-in) | PP32K | **14,212** | n/a | **4,332** |
 | Strata | Ultra DMTP-5 | 326.5 | 139.5 | 119.7 |
 | Strata | Compact DMTP-5 | 367.8 | 210.3 | 146.6 |
 | Strata | Controller limit (requests) | 1 | 1 | 1 |

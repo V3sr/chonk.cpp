@@ -6,26 +6,26 @@ Run NemoChonk 95B on one 12 to 32 GB NVIDIA GPU. chonk.cpp keeps hot experts in 
 
 ## Quickstart
 
-Install [v2.2.0](https://github.com/V3sr/chonk.cpp/releases/tag/v2.2.0) with 64-bit Python 3.10+, a CUDA-compatible NVIDIA driver and an x86-64 CPU with AVX2, FMA, F16C and BMI2.
+Install [v2.3.0](https://github.com/V3sr/chonk.cpp/releases/tag/v2.3.0) with 64-bit Python 3.10+, a CUDA-compatible NVIDIA driver and an x86-64 CPU with AVX2, FMA, F16C and BMI2.
 
 **Windows PowerShell**
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.2.0/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
-powershell -NoProfile -File install.ps1 -Version v2.2.0
+Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.3.0/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
+powershell -NoProfile -File install.ps1 -Version v2.3.0
 ```
 **Linux Bash**
 ```bash
-curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.2.0/scripts/install.sh &&
-bash install.sh --version v2.2.0
+curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.3.0/scripts/install.sh &&
+bash install.sh --version v2.3.0
 ```
 
 Both installers detect CUDA or Vulkan and check the SHA-256 of the download. If you download an archive yourself, check it in its folder:
 ```bash
-curl -fLO https://github.com/V3sr/chonk.cpp/releases/download/v2.2.0/SHA256SUMS.txt &&
+curl -fLO https://github.com/V3sr/chonk.cpp/releases/download/v2.3.0/SHA256SUMS.txt &&
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 ```powershell
-Invoke-WebRequest https://github.com/V3sr/chonk.cpp/releases/download/v2.2.0/SHA256SUMS.txt -UseBasicParsing -OutFile SHA256SUMS.txt
+Invoke-WebRequest https://github.com/V3sr/chonk.cpp/releases/download/v2.3.0/SHA256SUMS.txt -UseBasicParsing -OutFile SHA256SUMS.txt
 Get-ChildItem chonk-*.zip | ForEach-Object { if (Select-String -Quiet -SimpleMatch (Get-FileHash $_).Hash SHA256SUMS.txt) { "OK $_" } else { "MISMATCH $_" } }
 ```
 **WSL2:** update the NVIDIA driver in Windows. Do not install a Linux NVIDIA driver inside WSL2.
@@ -61,9 +61,13 @@ When `GET /health` on port `8080` returns HTTP 200, the server is ready.
 | Cascade-3 30B | [`Q5_1-F16p`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf) | 24.65 GiB | 0.026284 KLD vs BF16 (93.48% Top-1) |
 | Cascade-3 30B | [`Q5_1-Q8_0-F16p`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf) | 28.92 GiB | 0.022101 KLD vs BF16 (93.63% Top-1) |
 | Cascade-3 30B | [`Q8_0`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf) | 33.20 GiB | 0.017355 KLD vs BF16 (94.66% Top-1) |
+| Ornith-1.5 35B | [`Q4_K_M-Q8p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf) | 22.00 GiB | 0.043806 KLD vs BF16 (90.73% Top-1). Fits a 24 GB GPU with 16K KV. F16 SSM, Q8_0 attention, shared experts, embeddings and output, Q5_K down |
 | Ornith-1.5 35B | [`Q4_K_M-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf) | 24.63 GiB | 0.039918 KLD vs BF16 (91.08% Top-1) |
 | Ornith-1.5 35B | [`Q5_K_M-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf) | 26.52 GiB | 0.028103 KLD vs BF16 (93.48% Top-1) |
 | Ornith-1.5 35B | [`Q6_K-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q6_K-F16p.gguf) | 29.91 GiB | 0.023866 KLD vs BF16 (93.97% Top-1) |
+| GLM-4.7-Flash | [`Q8_0-BF16p`](https://huggingface.co/V3sr/GLM-4.7-Flash-chonk-GGUF/blob/main/GLM-4.7-Flash-Q8_0-BF16p.gguf) | 31.54 GiB | 0.018182 KLD vs BF16 (96.86% Top-1). Keeps MLA in native BF16. 3.4x lower KLD than stock Q8_0 |
+
+The Ornith `Q4_K_M-Q8p` and GLM-4.7-Flash files also run in stock `llama.cpp`.
 
 | File | Bytes | SHA-256 | Use |
 | - | - | - | - |
@@ -76,9 +80,11 @@ When `GET /health` on port `8080` returns HTTP 200, the server is ready.
 | [`Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf) | 35,642,629,760 | `9e574f19900816a380ce462e424e0f38d9c48f570c396abcde708d82e34133a6` | 33.20 GiB, 0.017355 KLD vs BF16 |
 | [`Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/resolve/main/Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf) | 27,540,528,480 | `848531daae706062c9f9702ea60ad7a32aa3fe522ede7f1b967d3916ceaca0c8` | 25.65 GiB, 0.037270 KLD vs Q8_0 |
 | [`Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/resolve/main/Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf) | 31,180,854,624 | `ee8a480c99c15436e63d2d91f39f3590f4337028fcd2f7e5a9768752024a5b3e` | 29.04 GiB, 0.028761 KLD vs Q8_0 |
+| [`Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf) | 23,624,382,752 | `298a253b6ed3672f808ea463bab088f95be8349964d692697a1dfffc8db65ae9` | 22.00 GiB, 0.043806 KLD vs BF16 |
 | [`Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf) | 26,441,709,856 | `95fbbee26ebffe2bb5b1d730b6c6e71dcb6c0e0fbefdab4f3779c583d7c0c3bc` | 24.63 GiB, 0.039918 KLD vs BF16 |
 | [`Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf) | 28,480,141,600 | `4f3bd717988360f091a9aafdf71ec1a62503748ad9cba72d35b5ae1100f3748b` | 26.52 GiB, 0.028103 KLD vs BF16 |
 | [`Ornith-1.5-35B-A3B-Q6_K-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q6_K-F16p.gguf) | 32,116,603,168 | `74733f63f79e7ada3c33e0e766c583ed9b477a6265e24a330463864e2e91c1aa` | 29.91 GiB, 0.023866 KLD vs BF16 |
+| [`GLM-4.7-Flash-Q8_0-BF16p.gguf`](https://huggingface.co/V3sr/GLM-4.7-Flash-chonk-GGUF/resolve/main/GLM-4.7-Flash-Q8_0-BF16p.gguf) | 33,862,223,168 | `3030f56370431ba5806c6d348fa9b70d0ce458ee827a42c0506c809f42ee2289` | 31.54 GiB, 0.018182 KLD vs BF16 |
 
 </details>
 <details><summary>Vision commands for NemoChonk and Qwen4</summary>
@@ -95,15 +101,31 @@ On a Windows RTX 3090, both servers returned HTTP 200. We checked status only an
 
 </details>
 
+## What's New in v2.3
+
+- **Faster long prefill (opt-in):** On one RTX 5090, PP32K rose from `11,620` tok/s with v2.1 settings to **`13,355`** with FP8 activations and **`14,212`** with FP4 activations. On an RTX 3090 it rose from `4,016` to **`4,332`**.
+- **Longer draft checks after repeated text (opt-in):** `CHONK_ADAPTIVE_SUFFIX_W=1` verifies up to 32 rows after an exact match. On the RTX 5090, four of five prompts ran 3.3% to 4.8% faster and one ran 0.3% slower, with the same tokens as the control.
+- **Phase-pure serving (opt-in):** `--phase-pure-waves` keeps prefill and decode in separate batches, for long prompts mixed with active decodes. It cut short-prompt throughput at 32 users from `715.6` to `481.7` tok/s, so it stays off by default.
+- **CPU help for cache misses (opt-in):** On an RTX 3090, `--hetero-moe` with the longer draft checks ran a new Rust prompt 20.0% faster and the cold prompt 17.3% slower. Output is not guaranteed bit-exact.
+- **Live counters:** `GET /chonk_stats` reports the MoE cache, prefill and batch counters of a running server.
+- **Qwen4 index fix:** With `-ctk` below 8 bits, the sparse attention index now uses `q8_0`. To restore a state saved by an older version with such a `-ctk`, pass its type with `-ctkidx`, for example `-ctkidx q4_0`.
+- **Still one engine patch:** [patches/chonk-v2.3.patch](patches/chonk-v2.3.patch) replaces the v2.2 patch over the same pinned `llama.cpp` `80ca635e`.
+- **Still open:** We have not reproduced or closed the long-session CUDA crash in [#9](https://github.com/V3sr/chonk.cpp/issues/9).
+
+| PP32K (tok/s) | v2.1 settings | v2.3 exact GDP | v2.3 BF16 GDP | v2.3 BF16 GDP + FP8 experts | v2.3 BF16 GDP + FP4 experts |
+| - | - | - | - | - | - |
+| RTX 5090 | 11,620 | 12,086 | N/A | **13,355** | **14,212** |
+| RTX 3090 | 4,016 | 4,147 | **4,332** | N/A | N/A |
+
+*Each row compares runs on one machine. The RTX 3090 values are the better of two runs, and its v2.1 settings use exact GDP. The v2.3 kernels are off by default, and the FP8 and FP4 expert kernels need `llama-server` directly because `chonk` turns them off. [Settings, both runs and limits](docs/BENCHMARKS.md#v23-prefill-and-serving-update-rtx-5090--rtx-3090). The GPUs & Speed table below still shows v2.0 results.*
+
 ## What's New in v2.2
 
 - **`--preset auto`:** Picks the context, batch size and VRAM headroom for 8 to 32 GB cards and 7 MoE model families. The plans are checked by dry run, not timed on every card.
 - **Incremental SSE chat streaming:** The server parses only the new text instead of the whole reply for each token. In a CPU benchmark of an 8,192-token Qwen4 reply, parsing took 2.05 ms instead of 2,774 ms (1,353x less). This is parser time, not decode speed.
 - **Experimental opt-ins, off by default:** `--moe-cache-bias` prefers cached experts when router scores are close (NON-EXACT). `--sparse-down cpu|gpu|both` skips exact zeros in ReLU^2 experts such as NemoChonk. The GPU mode works with MoE prefetch from the v2.3 engine on. The v2.2 engine stays dense while prefetch is on, which is the NemoChonk default. The server log says whether the mode is active. In RTX 3090 release-candidate tests, the bias and the GPU mode were slower than the default in most runs and changed the greedy output.
 - **Client setup:** `--print-client-config` prints settings for Open WebUI, Cline, Claude Code and OpenAI clients. See [docs/CLIENTS.md](docs/CLIENTS.md).
-- **Still one engine patch:** [patches/chonk-v2.2.patch](patches/chonk-v2.2.patch) replaces the v2.1 patch over the same pinned `llama.cpp` `80ca635e`.
-
-The speed tables below predate v2.2.
+- **One engine patch:** The v2.2 patch replaced the v2.1 patch. The v2.3 patch now replaces both.
 
 ## What's New in v2.1
 
@@ -160,8 +182,9 @@ Each script accepts `--mock-server` for a CPU dry run. Run generated code in a d
 | Concurrent slots | NemoChonk controller, `1` slot (`PARALLEL_MAX = 1`) | **`32` slots** (`812.0` v2.1 5090; `443.8` / `431.8` v2.0 4090 / 3090 tok/s) |
 | Single-user decode (5090 / 4090 / 3090) | `326.5` / `139.5` / `119.7` *(published DMTP-5)* | **`218.5-623.4`** / **`112.9-236.9`** / **`102.6-216.7`** *(v2.0 5-GPU Cold-Warm; v2.1 5090 code edit `764.6`, Diverse 4K `563.4`)* |
 | Long prefill PP32K (5090 / 3090) | `10,116` / `3,178` *(published)* | **`12,809`** / **`3,912`** *(5090 MXFP8 + overlap, `0.000001` WT2 KLD; `10,644` pure exact `Q8_0`)* |
+| Long prefill PP32K, v2.3 opt-in (5090 / 3090) | `10,116` / `3,178` *(published)* | **`14,212`** / **`4,332`** *(FP4 experts on 5090, BF16 GDP on 3090)* |
 
-*chonk.cpp v2.1 leads on PP32K on both tested GPUs (+26.6% on 5090, +23.1% on 3090; v2.1 has no 4090 run) and concurrent serving. Strata's published results use different hosts, packs and prompts. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for v2.1 5090 and 3090 prefill tables.*
+*chonk.cpp v2.1 leads on PP32K on both tested GPUs (+26.6% on 5090, +23.1% on 3090; v2.1 has no 4090 run) and concurrent serving. Strata's published results use different hosts, packs and prompts. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the v2.1 and v2.3 prefill tables.*
 
 ## Quality & Fidelity
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts_v2/card3_quality_and_vram_envelope_dark.png"><img src="docs/charts_v2/card3_quality_and_vram_envelope_light.png" width="1200" alt="Drop-in llama.cpp accuracy, kernel parity and hosted GGUF scores"></picture>
@@ -201,7 +224,7 @@ llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --ple Qwen4-35B-A3B-
 </details>
 <details><summary>Implementation, source builds and receipts</summary>
 
-See [csrc/](csrc/) for the C++ and CUDA code that caches experts, selects graphs, saves GDP3 snapshots and runs greedy decode. You can run [the host self-test](csrc/chonk_selftest.cpp) with a C++17 compiler, no weights or GPU required. The single consolidated patch [patches/chonk-v2.2.patch](patches/chonk-v2.2.patch) applies cleanly onto pinned llama.cpp `80ca635e13fe0baadbb82861e5937b0400ce7ba2` (built on v2.0 engine base `2f2ac13f27b785c79689b4f5bd628d173b51230e` plus v2.1 prefill, sparse attention backport of [ggml-org/llama.cpp#35176](https://github.com/ggml-org/llama.cpp/pull/35176), `--mmproj-on-demand`, low-RAM support, and the v2.2 opt-in kernels and incremental chat parser). For Linux CUDA, run `bash scripts/build_linux_cuda.sh --v2.2 --portable` in the tagged checkout. See [benchmarks and Windows checks](docs/BENCHMARKS.md) and [archived receipts](docs/receipts/).
+See [csrc/](csrc/) for the C++ and CUDA code that caches experts, selects graphs, saves GDP3 snapshots and runs greedy decode. You can run [the host self-test](csrc/chonk_selftest.cpp) with a C++17 compiler, no weights or GPU required. The single consolidated patch [patches/chonk-v2.3.patch](patches/chonk-v2.3.patch) applies cleanly onto pinned llama.cpp `80ca635e13fe0baadbb82861e5937b0400ce7ba2` (built on v2.0 engine base `2f2ac13f27b785c79689b4f5bd628d173b51230e` plus v2.1 prefill, sparse attention backport of [ggml-org/llama.cpp#35176](https://github.com/ggml-org/llama.cpp/pull/35176), `--mmproj-on-demand`, low-RAM support, the v2.2 opt-in kernels and incremental chat parser, and the v2.3 opt-in prefill and serving kernels). For Linux CUDA, run `bash scripts/build_linux_cuda.sh --v2.3 --portable` in the tagged checkout. See [benchmarks and Windows checks](docs/BENCHMARKS.md) and [archived receipts](docs/receipts/).
 
 </details>
 
