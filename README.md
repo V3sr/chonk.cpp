@@ -138,21 +138,18 @@ This is a cleanup, not a speedup. On an RTX 3090, PP32K had a median of `3,947` 
 
 `CHONK_SWEEP_UNIFIED=1 CHONK_PP_SINGLE_SWEEP_MTP=1` lets one NemoChonk server use the fast prompt sweep with an MTP draft loaded and long drafts allowed. Before, that combination could not use the sweep. On an RTX 3090, the second of two runs reached `3,633` tok/s on PP32K and `146.4` tok/s on a JSON list, with the same output as v2.3. The first runs were slower, at `2,882` and `104.1`. [Settings and both runs](docs/BENCHMARKS.md#one-server-for-long-prompts-and-drafts).
 
-### GLM-5.4 754B and DeepSeek-V4.1-Flash
+### Day-1 GLM-5.4 (`glm-loop`) and DeepSeek-V4.1-Flash (`deepseek41`)
 
-`chonk` recognizes GLM-5.4 (`glm-loop`) and DeepSeek-V4.1-Flash (`deepseek41`) from the GGUF header and picks the memory settings.
-
-We ran a 185 GB [GLM-5.4 IQ1_M GGUF](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) on one RTX 3090 with 64 GB of RAM. It works, but it is slow: **0.27 tok/s** in one 16-token run with tuned settings; longer 48-token replies in a separate run got **0.14 to 0.16 tok/s**, because most experts come from the SSD. Think of it as proof that the model runs, not as a chat setup. The command below uses launcher defaults, which we have not timed.
+v2.3.0 adds day-1 engine and launcher support for GLM-5.4 (`glm-loop`, backported from [ggml-org/llama.cpp#35707](https://github.com/ggml-org/llama.cpp/pull/35707)) and DeepSeek-V4.1-Flash (`deepseek41`). `chonk` detects both architectures from the GGUF header and automatically configures the MoE cache, memory mapping and direct NVMe expert reads when the model exceeds host RAM.
 
 ```bash
-chonk -m GLM-5.4-Uncensored-GSQ-RCO-IQ1_M-00001-of-00005.gguf
+chonk -m GLM-5.4-00001-of-00005.gguf
 ```
 
-- **Direct NVMe reads:** A 31-token prompt with a 16-token reply took 203 seconds. With normal file mapping, the same request had not finished after 600 seconds.
-- **The drive sets the speed:** The test drive is a budget QLC SSD without DRAM, and direct reads averaged 0.86 GB/s. We have not tested another drive, so we make no claim for faster ones.
-- **DeepSeek-V4.1-Flash:** The engine and launcher support it. We have no speed results for it yet.
+- **Loop-aware MoE cache & direct NVMe decode:** Built for models larger than host RAM, with visit-weighted pinning for looped layers and direct NVMe reads (`--nvme-direct-decode`, `--nvme-qd`, `--pin-budget-gib`) instead of paging cold experts through OS mmap.
+- **Benchmarks pending:** We are holding GLM-5.4 speed benchmarks until full `Q4` GGUFs and the `v3.0.0` NVMe/loop-carry stack are ready, and we have not yet published speed results for DeepSeek-V4.1-Flash.
 
-[Loop trace, NVMe comparison and limits](docs/BENCHMARKS.md#glm-54-754b-from-nvme).
+[Support status, memory options and limits](docs/BENCHMARKS.md#day-1-glm-54-and-deepseek-v41-flash-support).
 
 ## What's New in v2.2
 

@@ -103,7 +103,7 @@ Run this mode without a draft model. Most of the decode time is the upload of mi
 
 ### GLM-5.4 and DeepSeek-V4.1-Flash
 
-`chonk_launch.py` recognizes both from the GGUF header (`glm-loop` and `deepseek41`). They need the v2.3.0 engine or later. GLM-5.4 has only been timed on Windows, on one RTX 3090. See the [GLM-5.4 results](BENCHMARKS.md#glm-54-754b-from-nvme). DeepSeek-V4.1-Flash has no speed measurements yet.
+`chonk_launch.py` recognizes both from the GGUF header (`glm-loop` and `deepseek41`). They need the v2.3.0 engine or later. Speed benchmarks for both models are not published in v2.3.0 (GLM-5.4 benchmarks are held for `Q4` GGUFs and `v3.0.0`). See [support status and limits](BENCHMARKS.md#day-1-glm-54-and-deepseek-v41-flash-support).
 
 - **GLM-5.4:** Uses the MoE cache on every GPU. If the model is over 0.75x the free RAM, the file is mapped (`-lm auto`) instead of copied. Over 1.2x, missing experts are read with direct I/O during decode, in reads of up to 4 MiB. GPUs up to 24 GB default to `-c 4096 -ub 512`. That context is too small for coding agents such as Claude Code, so pass a larger `-c` for those. With `--draft` it adds `--swa-full`.
 - **DeepSeek-V4.1-Flash:** Runs from VRAM if the estimated size fits, otherwise with the MoE cache.
