@@ -109,7 +109,7 @@ On a Windows RTX 3090, both servers returned HTTP 200. We checked status only an
 - **CPU help for cache misses (opt-in):** On an RTX 3090, `--hetero-moe` with the longer draft checks ran a new Rust prompt 20.0% faster and the cold prompt 17.3% slower. Output is not guaranteed bit-exact.
 - **Live counters:** `GET /chonk_stats` reports the MoE cache, prefill and batch counters of a running server.
 - **Qwen4 index fix:** With `-ctk` below 8 bits, the sparse attention index now uses `q8_0`. To restore a state saved by an older version with such a `-ctk`, pass its type with `-ctkidx`, for example `-ctkidx q4_0`.
-- **Still one engine patch:** [patches/chonk-v2.3.patch](patches/chonk-v2.3.patch) replaces the v2.2 patch over the same pinned `llama.cpp` `80ca635e`.
+- **Still one engine patch:** [patches/chonk-v2.3.patch](patches/chonk-v2.3.patch) replaces the v2.2 patch and the v2.3-rc1 patch over the same pinned `llama.cpp` `80ca635e`.
 - **Still open:** We have not reproduced or closed the long-session CUDA crash in [#9](https://github.com/V3sr/chonk.cpp/issues/9).
 
 | PP32K (tok/s) | v2.1 settings | v2.3 exact GDP | v2.3 BF16 GDP | v2.3 BF16 GDP + FP8 experts | v2.3 BF16 GDP + FP4 experts |
@@ -117,7 +117,42 @@ On a Windows RTX 3090, both servers returned HTTP 200. We checked status only an
 | RTX 5090 | 11,620 | 12,086 | N/A | **13,355** | **14,212** |
 | RTX 3090 | 4,016 | 4,147 | **4,332** | N/A | N/A |
 
-*Each row compares runs on one machine. The RTX 3090 values are the better of two runs, and its v2.1 settings use exact GDP. All v2.3 columns used the full-prompt sweep, which `chonk` keeps off unless you pass `--full-tail-sweep`. [Settings, both runs and limits](docs/BENCHMARKS.md#v23-prefill-and-serving-update-rtx-5090--rtx-3090). The GPUs & Speed table below still shows v2.0 results.*
+*Each row compares runs on one machine. The RTX 3090 values are the better of two runs, and its v2.1 settings use exact GDP. All v2.3 columns used the full-prompt sweep, which `chonk` keeps off unless you pass `--full-tail-sweep`. [Settings, both runs and limits](docs/BENCHMARKS.md#v23-prefill-and-serving-update-rtx-5090--rtx-3090). The GPUs & Speed table below still shows v2.0 results. This table was measured on v2.3-rc1.*
+
+### Cleaner engine (`f1abcd2`)
+
+v2.3.0 ships engine commit `f1abcd2`. Our code now changes 77 upstream `llama.cpp` files instead of 137. The backport of upstream GLM-5.4 support ([ggml-org/llama.cpp#35707](https://github.com/ggml-org/llama.cpp/pull/35707) by Atomic Chat) changes 11 more. The rest of our code sits in its own files behind six seams:
+
+| Seam | What it owns |
+| - | - |
+| ExpertKey | The identity of an expert |
+| VisitSchedule | The order in which layers run, including loops |
+| ExpertStore | Reading experts from RAM or NVMe |
+| ExpertSet | The ranking that fills the MoE cache at startup |
+| DraftPolicy | How many draft tokens to verify |
+| HookShim | The small hooks left in upstream files |
+
+This is a cleanup, not a speedup. On an RTX 3090, PP32K had a median of `3,947` tok/s against `3,916` for the earlier v2.3 build. That 0.8% is smaller than the spread between runs, so we call it even. All 12 replies were identical. [Every run](docs/BENCHMARKS.md#prefill-parity-with-the-earlier-v23-build).
+
+### One server for long prompts and drafts (opt-in)
+
+`CHONK_SWEEP_UNIFIED=1 CHONK_PP_SINGLE_SWEEP_MTP=1` lets one NemoChonk server use the fast prompt sweep with an MTP draft loaded and long drafts allowed. Before, that combination could not use the sweep. On an RTX 3090, the second of two runs reached `3,633` tok/s on PP32K and `146.4` tok/s on a JSON list, with the same output as v2.3. The first runs were slower, at `2,882` and `104.1`. [Settings and both runs](docs/BENCHMARKS.md#one-server-for-long-prompts-and-drafts).
+
+### GLM-5.4 754B and DeepSeek-V4.1-Flash
+
+`chonk` recognizes GLM-5.4 (`glm-loop`) and DeepSeek-V4.1-Flash (`deepseek41`) from the GGUF header and picks the memory settings.
+
+We ran a 185 GB [GLM-5.4 IQ1_M GGUF](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) on one RTX 3090 with 64 GB of RAM. It works, but it is slow: about **0.27 tok/s** decode, because most experts come from the SSD. Think of it as proof that the model runs, not as a chat setup.
+
+```bash
+chonk -m GLM-5.4-Uncensored-GSQ-RCO-IQ1_M-00001-of-00005.gguf
+```
+
+- **Direct NVMe reads:** A 31-token prompt with a 16-token reply took 203 seconds. With normal file mapping, the same request had not finished after 600 seconds.
+- **The drive sets the speed:** The test drive is a budget QLC SSD without DRAM, and direct reads averaged 0.86 GB/s. We have not tested another drive, so we make no claim for faster ones.
+- **DeepSeek-V4.1-Flash:** The engine and launcher support it. We have no speed results for it yet.
+
+[Loop trace, NVMe comparison and limits](docs/BENCHMARKS.md#glm-54-754b-from-nvme).
 
 ## What's New in v2.2
 
@@ -224,7 +259,7 @@ llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --ple Qwen4-35B-A3B-
 </details>
 <details><summary>Implementation, source builds and receipts</summary>
 
-See [csrc/](csrc/) for the C++ and CUDA code that caches experts, selects graphs, saves GDP3 snapshots and runs greedy decode. You can run [the host self-test](csrc/chonk_selftest.cpp) with a C++17 compiler, no weights or GPU required. The single consolidated patch [patches/chonk-v2.3.patch](patches/chonk-v2.3.patch) applies cleanly onto pinned llama.cpp `80ca635e13fe0baadbb82861e5937b0400ce7ba2` (built on v2.0 engine base `2f2ac13f27b785c79689b4f5bd628d173b51230e` plus v2.1 prefill, sparse attention backport of [ggml-org/llama.cpp#35176](https://github.com/ggml-org/llama.cpp/pull/35176), `--mmproj-on-demand`, low-RAM support, the v2.2 opt-in kernels and incremental chat parser, and the v2.3 opt-in prefill and serving kernels). For Linux CUDA, run `bash scripts/build_linux_cuda.sh --v2.3 --portable` in the tagged checkout. See [benchmarks and Windows checks](docs/BENCHMARKS.md) and [archived receipts](docs/receipts/).
+See [csrc/](csrc/) for the C++ and CUDA code that caches experts, selects graphs, saves GDP3 snapshots and runs greedy decode. You can run [the host self-test](csrc/chonk_selftest.cpp) with a C++17 compiler, no weights or GPU required. The single consolidated patch [patches/chonk-v2.3.patch](patches/chonk-v2.3.patch) applies cleanly onto pinned llama.cpp `80ca635e13fe0baadbb82861e5937b0400ce7ba2` (built on v2.0 engine base `2f2ac13f27b785c79689b4f5bd628d173b51230e` plus v2.1 prefill, sparse attention backport of [ggml-org/llama.cpp#35176](https://github.com/ggml-org/llama.cpp/pull/35176), `--mmproj-on-demand`, low-RAM support, the v2.2 opt-in kernels and incremental chat parser, the v2.3 opt-in prefill and serving kernels, and a backport of GLM-5.4 support from [ggml-org/llama.cpp#35707](https://github.com/ggml-org/llama.cpp/pull/35707)). It is engine commit `f1abcd2faf7bb445cf104796d40e75a8e8204f25`. For Linux CUDA, run `bash scripts/build_linux_cuda.sh --v2.3 --portable` in the tagged checkout. See [benchmarks and Windows checks](docs/BENCHMARKS.md) and [archived receipts](docs/receipts/).
 
 </details>
 

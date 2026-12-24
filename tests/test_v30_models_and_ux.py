@@ -1,4 +1,4 @@
-"""v3.0 launcher: GLM-5.4 (glm-loop), DeepSeek-V4.1-Flash (deepseek41), expert cache flags and helper scripts."""
+"""v2.3.0 launcher: GLM-5.4 (glm-loop), DeepSeek-V4.1-Flash (deepseek41), expert cache flags and helper scripts."""
 
 import os
 import re
@@ -18,7 +18,7 @@ GB = 10**9
 GIB = 1024**3
 GLM_BYTES = 185 * GB
 DIRECT = {"LLAMA_MOE_CACHE_DIRECT_IO": "1", "CHONK_NVME_DIRECT_DECODE": "1"}
-READS = {"CHONK_NVME_SLOT_MIB": "4", "CHONK_NVME_QD": "32"}
+READS = {"CHONK_NVME_SLOT_MIB": "4", "CHONK_NVME_QD": "16"}
 NVME_KEYS = (*READS, "CHONK_NVME_IOCP")
 OFF_KNOBS = ("CHONK_ADAPTIVE_MTP_DP", "CHONK_LM_HEAD_2BIT_SCREEN", "CHONK_GDP3_V4", "CHONK_GDP_OVERLAP_V2")
 NEMO = Path("NemoChonk-Nano-95B-A7B-Q8_0-MXFP4.gguf")
@@ -117,7 +117,7 @@ def test_glm_larger_than_ram_reads_from_the_disk(glm, preset, os_name):
     (GLM_BYTES / GB / 1.19, "auto", {}),
     (GLM_BYTES / GB / 0.76, "auto", {}),
     (256, "none", {}),  # 0.72 of the free RAM
-    (None, "auto", {}),  # a printed plan does not know the free RAM
+    (None, "auto", {}),  # --dry-run does not know the free RAM
 ])
 def test_glm_memory_rule(glm, preset, ram_gb, load_mode, direct):
     p = plan(glm, ram_gb=ram_gb, preset=preset)
@@ -177,12 +177,46 @@ def test_other_models_do_not_get_the_glm_flags(tmp_path):
     assert "--swa-full" not in p.cmd and value(p, "-lm") == "none" and not direct_env(p)
 
 
-def test_real_launch_reads_free_ram_and_printed_plan_does_not(glm, monkeypatch):
-    monkeypatch.setattr(cl, "free_host_ram", lambda _hub: 64 * GB)
-    args = cl.parse_args(["-m", str(glm), "--vram-gib", "24", "--backend", "cuda"])
-    assert direct_env(cl._plan_from_args(args, None, plan_only=False)) == DIRECT
-    monkeypatch.setattr(cl, "free_host_ram", lambda _hub: pytest.fail("read free RAM"))
-    assert not direct_env(cl._plan_from_args(args, None, plan_only=True))
+def test_print_cmd_matches_the_real_launch_and_dry_run_reads_no_ram(glm, monkeypatch, capsys):
+    """--print-cmd once skipped the free RAM, so it left out the direct I/O variables that a real launch sets."""
+    launched = {}
+
+    def fake_run(cmd, env=None, **_kw):
+        if "smi" not in str(cmd[0]):
+            launched.update(cmd=cmd, env=env)
+        return subprocess.CompletedProcess(cmd, 0, stdout="Test GPU, 8.6, 24576", stderr="")
+
+    monkeypatch.setattr(cl.subprocess, "run", fake_run)
+    monkeypatch.setattr(cl, "read_mem_available_bytes", lambda: 64 * GB)
+    base = ["serve", str(glm), "--vram-gib", "24", "--backend", "cuda", "--os", "windows", "--threads", "8"]
+    expected = {**DIRECT, **READS, "CHONK_NVME_IOCP": "1"}
+
+    assert cl.main([*base, "--print-cmd"]) == 0
+    printed = capsys.readouterr().out
+    assert not launched
+    assert dict(re.findall(r"^\$env:(\w+) = '([^']*)'$", printed, flags=re.M)).items() >= expected.items()
+    assert cl.main(base) == 0
+    assert {k: launched["env"][k] for k in expected} == expected
+    assert "  -lm auto" in printed and launched["cmd"][launched["cmd"].index("-lm") + 1] == "auto"
+
+    monkeypatch.setattr(cl, "read_mem_available_bytes", lambda: pytest.fail("read free RAM"))
+    capsys.readouterr()
+    for flags in (["--dry-run"], ["--dry-run", "--print-cmd"], ["--skip-ram-check", "--print-cmd"]):
+        assert cl.main([*base, *flags]) == 0
+        out = capsys.readouterr().out
+        assert "llama-server" in out and not [key for key in expected if key in out]
+
+
+@pytest.mark.parametrize(("gib", "kw", "ctx"), [
+    (12, {}, 4096), (24, {}, 4096), (24, {"preset": "auto"}, 4096), (24, {"preset": "speed"}, 4096),
+    (24, {"n_parallel": 16}, 8192),  # 512 tokens for each slot
+    (24, {"ctx": 16384}, 16384), (24, {"ctx": 16384, "preset": "auto"}, 16384), (24, {"preset": "long-ctx"}, 131072),
+    (32, {}, 32768), (32, {"preset": "auto"}, 32768),
+])
+def test_glm_small_context_up_to_24_gb(glm, gib, kw, ctx):
+    p = plan(glm, gib, ram_gb=64, **kw)
+    assert value(p, "-c") == str(ctx)
+    assert any(n.startswith("[chonk] -c ") for n in p.notes) is (gib <= 24 and "ctx" not in kw and kw.get("preset") != "long-ctx")
 
 
 @pytest.mark.parametrize("preset", (None, "auto"))
@@ -195,7 +229,7 @@ def test_glm_small_ubatch_up_to_24_gb(glm, preset, gib, ubatch, expected):
     p = plan(glm, ram_gb=64, preset=preset, vram_gib=gib, ubatch=ubatch)
     assert (value(p, "-b"), value(p, "-ub")) == expected
     small = ubatch is None and gib <= 24
-    assert any("GLM-5.4 on a GPU with up to 24 GB" in n for n in p.notes) is small
+    assert any(n.startswith("[chonk] -ub 512: GLM-5.4") for n in p.notes) is small
     if small:
         assert not [w for w in cl.collect_launch_warnings(p, model=glm) if "-ub" in w]
 
@@ -274,14 +308,14 @@ def test_flags_reach_the_plan(tmp_path):
     args = cl.parse_args([
         "-m", str(write_gguf(tmp_path / "q.gguf", "qwen4exp")), "--vram-gib", "24", "--backend", "cuda", "--expert-set", str(ranks),
         "--route-trace", str(trace), "--nvme-direct-decode", "on", "--nvme-threads", "4", "--suffix-patterns",
-        "--nvme-qd", "16", "--pin-budget-gib", "12.5",
+        "--nvme-qd", "24", "--pin-budget-gib", "12.5",
         "--draft", str(write_gguf(tmp_path / "mtp.gguf", "qwen4exp"))])
-    env = cl._plan_from_args(args, None, plan_only=True).env
+    env = cl._plan_from_args(args, None).env
     os_name = "windows" if sys.platform == "win32" else "linux"
     assert env["LLAMA_CHONK_EXPERT_SET"] == cl._target_path(ranks, os_name)
     assert env["CHONK_ROUTE_TRACE"] == cl._target_path(trace, os_name)
     assert (env["CHONK_NVME_THREADS"], env["CHONK_SUFFIX_PATTERNS"]) == ("4", "1")
-    assert (env["CHONK_NVME_QD"], env["CHONK_PIN_BUDGET_GIB"]) == ("16", "12.5")
+    assert (env["CHONK_NVME_QD"], env["CHONK_PIN_BUDGET_GIB"]) == ("24", "12.5")
     assert {k: env[k] for k in DIRECT} == DIRECT
 
 

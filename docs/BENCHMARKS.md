@@ -1,5 +1,73 @@
 # chonk.cpp v2.3, v2.1 & v2.0 benchmarks
 
+## v2.3.0 engine (`f1abcd2`, RTX 3090)
+
+v2.3.0 ships engine commit `f1abcd2faf7bb445cf104796d40e75a8e8204f25`. The v2.3 tables in the next section were measured on `v2.3-rc1` and have not been rerun on this commit.
+
+All runs in this section used one RTX 3090 24 GB on Windows 11 with 64 GB of RAM.
+
+### What changed in the engine
+
+The first v2.3 patch changed 137 upstream `llama.cpp` files. The new one changes 77 for our own code, plus 11 for the backport of upstream GLM-5.4 support ([ggml-org/llama.cpp#35707](https://github.com/ggml-org/llama.cpp/pull/35707) by Atomic Chat). It adds 126 new files. Our code now sits behind six seams: ExpertKey, VisitSchedule, ExpertStore, ExpertSet, DraftPolicy and HookShim.
+
+### Prefill parity with the earlier v2.3 build
+
+PP32K prompt tok/s on `NemoChonk-Nano-95B-A7B-Preview-Q4_K_M-MXFP4.gguf`. We started each server twice, in the order of the rows.
+
+| Server start | Run 1 | Run 2 | Run 3 |
+| - | - | - | - |
+| Earlier v2.3, first start | 3,428.38 | 3,553.25 | 3,769.36 |
+| `f1abcd2`, first start | 3,443.80 | 3,941.92 | 3,997.40 |
+| Earlier v2.3, second start | 3,893.76 | 4,087.76 | 4,062.14 |
+| `f1abcd2`, second start | 3,853.64 | 3,898.23 | 3,952.46 |
+
+*Without run 1 of each start, the median is 3,947.19 for `f1abcd2` and 3,915.75 for the earlier build (+0.8%). The best single run is 2.2% lower on `f1abcd2` (3,997.40 against 4,087.76). Both gaps are smaller than the spread between runs, so this shows no regression and no gain. All 12 runs returned the same 8 tokens. Settings: `-ngl 99 -cmoe --moe-cache-mib 6144 -c 36864 -b 32768 -ub 2048 -lm none`, BF16 GDP and the full-prompt sweep.*
+
+### One server for long prompts and drafts
+
+NemoChonk with the MTP draft in one server, `-ub 4096`, `--spec-draft-n-max 2` and `--spec-rs-seq-max 31`. It adds `CHONK_SWEEP_UNIFIED=1 CHONK_PP_SINGLE_SWEEP_MTP=1 CHONK_SUFFIX_PATTERNS=1` to the BF16 sweep settings.
+
+| Test | Run 1 (tok/s) | Run 2 (tok/s) | Drafts accepted | Same output as v2.3 |
+| - | - | - | - | - |
+| PP32K | 2,881.85 | 3,633.45 | n/a | Yes, both runs |
+| JSON list, 192 tokens | 104.11 | 146.42 | 184/184, both runs | Yes, both runs |
+
+*Run 1 is the first request of its kind after the server started. The JSON list repeats one simple pattern, so every draft was accepted. Expect less on normal text. This test ran on `222420f`, six commits before `f1abcd2`, and has not been repeated. `chonk_launch.py` does not set the first two variables, so set them yourself.*
+
+### GLM-5.4 754B from NVMe
+
+GLM-5.4 runs layers 26 to 53 twice per token. The file is `GLM-5.4-Uncensored-GSQ-RCO-IQ1_M` in five parts, 185.00 GB, all with matching SHA-256. That is about three times the RAM of the test PC, so most experts come from the SSD. The GPU held 15,253 MiB of weights and a 5,093 MiB expert cache.
+
+One 31-token prompt with 16 output tokens, one run per row:
+
+| Expert reads | Pinned RAM (MiB) | Prompt (tok/s) | Decode (tok/s) | Read speed (GB/s) |
+| - | - | - | - | - |
+| Direct I/O, completion port, 16 in flight (default) | 16,248 | 0.210 | **0.272** | **0.860** |
+| Direct I/O, 16 reader threads | 16,248 | 0.168 | 0.271 | 0.597 |
+| Direct I/O, completion port, 16 in flight + `--expert-set` | 16,248 | **0.280** | 0.175 | 0.807 |
+| Direct I/O, completion port, 32 in flight | 14,904 | 0.209 | 0.127 | 0.633 |
+| File mapping, no direct I/O | 16,248 | did not finish | did not finish | n/a |
+
+- **Direct I/O against file mapping:** The default finished the request in 202.9 seconds. File mapping had not finished after 600 seconds, when the test stopped it. It never reported a decode speed, so we give no ratio.
+- **Completion port against threads:** Reads were 44% faster and the prompt 25% faster. Decode was the same.
+- **Expert ranking:** `--expert-set` made the prompt 33% faster and decode 36% slower, so it stays off by default.
+- **Queue depth:** 16 reads in flight beat 32, and 16 is now the default. The run with 32 had 1,344 MiB less pinned RAM, and its read speed includes one extra request, so the comparison is not exact.
+- **Output:** All four finished runs returned the same text.
+
+**Loop trace:** A separate run recorded the experts of 128 tokens. In the looped layers, 52.09% of the experts picked in the second pass were also picked in the first pass for the same token (14,469 of 27,776). The cache hit rate was 18.2% outside the loop, 35.7% in the first pass and 49.0% in the second. That fits with the second pass reusing experts from the first, but we ran no control without the loop-aware cache. The three prompts of this run decoded at 0.136 to 0.160 tok/s with 32 reads in flight and 19,968 MiB pinned.
+
+**The drive:** The test SSD is a Crucial P3 Plus 4 TB (`CT4000P3PSSD8`), a budget QLC drive without DRAM. It keeps its address table in a small buffer in host RAM. Scattered expert reads probably overflow that buffer, which would explain direct reads below 1 GB/s, but we did not measure it. We have not tested any other drive.
+
+**Settings:** `-cmoe --moe-cache-fit -fitt 1536 -c 4096 -b 512 -ub 512 -np 1 -lm auto -ctk q8_0 -ctv q8_0`, with `CHONK_PIN_BUDGET_GIB=16` for the table. `chonk_launch.py` leaves more VRAM free, so its expert cache is smaller than in these runs.
+
+**DeepSeek-V4.1-Flash:** The engine and launcher support it (`deepseek41`). We have no speed results for it yet.
+
+**Issue #9 is still open.** These short runs do not cover the long-session failure.
+
+*The receipts and logs for this section are not in this repository.*
+
+---
+
 ## v2.3 prefill and serving update (RTX 5090 & RTX 3090)
 
 Engine commit `80cdf04eabbe6077debf7a4d00ac4fe74be75f92` (`v2.3-rc1`), NemoChonk-Nano-95B-A7B `Q8_0-MXFP4`. Every v2.3 kernel below is off by default in the engine. The v2.1 settings ran on the same v2.3 build with the new kernels off.

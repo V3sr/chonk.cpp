@@ -92,10 +92,12 @@ GLM_LOOP_NVME_MIN_RAM_SHARE = 1.2
 NVME_THREADS_MAX = 32
 NVME_QD_MAX = 64
 # Set together with direct decode. GLM-5.4 experts are 1.7 to 1.9 MiB, so two neighbors fit in one 4 MiB read.
-NVME_DECODE_DEFAULTS: dict[str, str] = {"CHONK_NVME_SLOT_MIB": "4", "CHONK_NVME_QD": "32"}
+# 16 reads in flight gave more throughput than 32 on the one drive we tested, a DRAM-less QLC SSD (docs/BENCHMARKS.md).
+NVME_DECODE_DEFAULTS: dict[str, str] = {"CHONK_NVME_SLOT_MIB": "4", "CHONK_NVME_QD": "16"}
 # Compute buffers grow with -ub. On cards up to this size GLM-5.4 needs that VRAM for its KV cache and experts.
 GLM_LOOP_SMALL_VRAM_GIB = 24
 GLM_LOOP_SMALL_VRAM_UBATCH = 512
+GLM_LOOP_SMALL_VRAM_CTX = 4096
 
 # Values for --spec-type, as the engine names them (common/speculative.cpp).
 SPEC_TYPES: tuple[str, ...] = (
@@ -179,7 +181,7 @@ PERF_ENV_VARS = (
     # Owned by --route-trace and --suffix-patterns.
     "CHONK_ROUTE_TRACE",
     "CHONK_SUFFIX_PATTERNS",
-    # v2.4 and v3.0 kernels that are not proven faster yet. The launcher has no option for them.
+    # Newer kernels that are not proven faster yet. The launcher has no option for them.
     "CHONK_ADAPTIVE_MTP_DP",
     "CHONK_LM_HEAD_2BIT_SCREEN",
     "CHONK_GDP3_V4",
@@ -1872,7 +1874,7 @@ def plan_nvme(
             "Use --nvme-qd, or set CHONK_NVME_IOCP=0 to read with threads."
         )
     if env.get("CHONK_NVME_DIRECT_DECODE") == "1":
-        notes.append("[chonk] decode reads missing experts from the disk with direct I/O. Needs a v3.0 engine, older ones ignore it.")
+        notes.append("[chonk] decode reads missing experts from the disk with direct I/O. Needs a v2.3.0 engine, older ones ignore it.")
     return env, notes
 
 
@@ -1886,7 +1888,7 @@ def plan_pin_budget(gib: float | None, profile: TierProfile, load_mode: str) -> 
         raise LaunchConfigError("--pin-budget-gib needs --backend cuda")
     if profile.resident_vram:
         return {}, ["warning: --pin-budget-gib has no effect, because all weights are resident in VRAM"]
-    notes = ["[chonk] --pin-budget-gib needs a v3.0 engine, older ones ignore it. The engine still leaves 4 GiB of RAM free."]
+    notes = ["[chonk] --pin-budget-gib needs a v2.3.0 engine, older ones ignore it. The engine still leaves 4 GiB of RAM free."]
     if load_mode != "auto":
         notes = [f"warning: --pin-budget-gib has no effect with -lm {load_mode}, only with -lm auto"]
     return {"CHONK_PIN_BUDGET_GIB": f"{gib:g}"}, notes
@@ -1931,7 +1933,7 @@ def plan_v30_opt_ins(
         else:
             env["CHONK_SUFFIX_PATTERNS"] = "1"
     if env:
-        notes.append("[chonk] --expert-set, --route-trace and --suffix-patterns need a v3.0 engine. Older ones ignore them.")
+        notes.append("[chonk] --expert-set, --route-trace and --suffix-patterns need a v2.3.0 engine. Older ones ignore them.")
     return env, notes
 
 
@@ -2441,6 +2443,18 @@ def create_launch_plan(
             f"[chonk] -ub {size}: GLM-5.4 on a GPU with up to {GLM_LOOP_SMALL_VRAM_GIB} GB keeps its compute buffer small, "
             "which leaves more VRAM for experts. Pass -ub to change it."
         )
+    glm_small_ctx = (
+        eff_family == "glm-loop" and eff_backend == "cuda" and ctx is None and preset != "long-ctx"
+        and gpu.vram_mib <= GLM_LOOP_SMALL_VRAM_GIB * 1024
+    )
+    if glm_small_ctx:
+        # -np slots share -c and each needs at least 512 tokens.
+        size = max(min(profile.default_ctx, GLM_LOOP_SMALL_VRAM_CTX), profile.default_n_parallel * 512)
+        profile = replace(profile, default_ctx=size)
+        notes.append(
+            f"[chonk] -c {size}: GLM-5.4 on a GPU with up to {GLM_LOOP_SMALL_VRAM_GIB} GB keeps its KV cache small, "
+            "which leaves more VRAM for experts. Pass -c to change it."
+        )
     if draft is not None:
         dflash = detect_dflash_header(read_gguf_layout(draft))
         if spec_type is None and dflash is not None:
@@ -2461,7 +2475,7 @@ def create_launch_plan(
             spec_depth = dflash[1] - 1
     if preset is not None:
         if ctx is None:
-            ctx = preset_ctx(preset, profile, variant, identity.context_length)
+            ctx = profile.default_ctx if glm_small_ctx else preset_ctx(preset, profile, variant, identity.context_length)
         notes.append(f"[chonk] preset {preset}: {variant.name if variant else eff_family} on {profile.tier}, -c {ctx}")
         if variant is None:
             notes.append(
@@ -3639,25 +3653,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    "prompt checkpoint before them, so later turns can reuse less. Needs -np 1 and a v2.3 engine. Default: off")
     p.add_argument("--expert-set", type=Path, default=None, metavar="PATH",
                    help="File that ranks the experts of each layer (text or GGUF). The MoE cache starts with the first ones. Same "
-                   "output. scripts/analyze_glm54_trace.py --emit-expert-set writes one. Needs a v3.0 engine")
+                   "output. scripts/analyze_glm54_trace.py --emit-expert-set writes one. Needs a v2.3.0 engine")
     p.add_argument("--route-trace", type=Path, default=None, metavar="PATH",
                    help="Write the experts that the first 256 decoded tokens select to PATH. Runs the expert lookup on the host, so "
-                   "leave it off for speed benchmarks. Needs a v3.0 engine")
+                   "leave it off for speed benchmarks. Needs a v2.3.0 engine")
     p.add_argument("--nvme-direct-decode", choices=NVME_DIRECT_DECODE_MODES, default="auto",
                    help="Read missing experts with direct I/O during decode. auto: on for GLM-5.4 when the model is over 1.2x the "
-                   "free RAM; on: also maps the model file (-lm auto); off: sets CHONK_NVME_DIRECT_DECODE=0. Needs a v3.0 engine. "
+                   "free RAM; on: also maps the model file (-lm auto); off: sets CHONK_NVME_DIRECT_DECODE=0. Needs a v2.3.0 engine. "
                    "Default: auto")
     p.add_argument("--nvme-threads", type=int, default=None, metavar="N",
-                   help=f"Reader threads for direct I/O (1..{NVME_THREADS_MAX}). Needs a v3.0 engine. Default: engine default (8)")
+                   help=f"Reader threads for direct I/O (1..{NVME_THREADS_MAX}). Needs a v2.3.0 engine. Default: engine default (8)")
     p.add_argument("--nvme-qd", type=int, default=None, metavar="N",
-                   help=f"Direct I/O reads in flight with the Windows completion port reader (1..{NVME_QD_MAX}). Needs a v3.0 engine. "
+                   help=f"Direct I/O reads in flight with the Windows completion port reader (1..{NVME_QD_MAX}). Needs a v2.3.0 engine. "
                    "Default: 32")
     p.add_argument("--pin-budget-gib", type=float, default=None, metavar="G",
                    help="Most host RAM in GiB that the engine may pin for experts with -lm auto. It still leaves 4 GiB free. Needs a "
-                   "v3.0 engine. Default: half of the RAM minus 4 GiB")
+                   "v2.3.0 engine. Default: half of the RAM minus 4 GiB")
     p.add_argument("--suffix-patterns", action="store_true",
                    help="Opt in to extending MTP drafts with repeated cycles and counted numbers (needs --draft, -np 1 and --temp 0). "
-                   "Needs a v3.0 engine. Default: off")
+                   "Needs a v2.3.0 engine. Default: off")
     p.add_argument("--spec-depth", type=int, default=None,
                    help="Draft depth (default 2, or block size - 1 for a DFlash draft. Capped at 2 for 2-10 slots and 1 for 11-16 slots. Omit --draft above 16 slots.)")
     p.add_argument("--cache-mib", type=int, default=0,
@@ -3731,9 +3745,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--port", type=int, default=8080, help="Server listen port")
     p.add_argument("--temp", "--temperature", type=float, default=0.0,
                    help="Target temperature (default: 0, greedy). MTP drafts stay greedy.")
-    p.add_argument("--dry-run", action="store_true", help="Print the plan without looking at this machine's GPU. It assumes 24 GB unless --vram-gib or --vram-tier is "
+    p.add_argument("--dry-run", action="store_true", help="Print the plan without looking at this machine's GPU or free RAM. It assumes 24 GB unless --vram-gib or --vram-tier is "
                    "passed. Use --print-cmd to plan for the local GPU")
-    p.add_argument("--print-cmd", action="store_true", help="Detect the local GPU, then print the command and env without starting the server")
+    p.add_argument("--print-cmd", action="store_true", help="Detect the local GPU and free RAM, then print the command and env without starting the server")
     p.add_argument(
         "--print-client-config", choices=CLIENTS, default=None,
         help="Print settings that point a client at --host/--port, then exit without starting the server",
@@ -3759,7 +3773,7 @@ def _client_config_only(args: argparse.Namespace) -> bool:
     return args.print_client_config is not None and not wants_plan
 
 
-def _plan_from_args(args: argparse.Namespace, hub: HubModel | None, *, plan_only: bool) -> LaunchPlan:
+def _plan_from_args(args: argparse.Namespace, hub: HubModel | None) -> LaunchPlan:
     plan = create_launch_plan(
         bin_dir=args.bin_dir,
         model=args.model,
@@ -3796,8 +3810,8 @@ def _plan_from_args(args: argparse.Namespace, hub: HubModel | None, *, plan_only
         preset=args.preset,
         moe_cache_bias=args.moe_cache_bias,
         sparse_down=args.sparse_down,
-        # A printed plan may be meant for another machine, so only a real launch looks at free RAM.
-        available_ram_bytes=free_host_ram(hub) if not plan_only and not args.skip_ram_check else None,
+        # --print-cmd shows what a real launch would run here. Only --dry-run does not look at this machine.
+        available_ram_bytes=free_host_ram(hub) if not args.dry_run and not args.skip_ram_check else None,
         spec_type=args.spec_type,
         cache_type_k_idx=args.cache_type_k_idx,
         suffix_anchor=args.suffix_anchor,
@@ -3850,12 +3864,12 @@ def main(argv: list[str] | None = None) -> int:
             args.model = hub.path(hub.files[0])
             if hub.draft is not None:
                 args.draft = hub.path(hub.draft)
-        plan = _plan_from_args(args, hub, plan_only=plan_only)
+        plan = _plan_from_args(args, hub)
         if hub is not None and not plan_only:
             # The first plan caught bad flags and a missing GPU. Now the header can size the real one.
             preflight_download(hub, plan)
             download_hub_model(hub)
-            plan = _plan_from_args(args, hub, plan_only=plan_only)
+            plan = _plan_from_args(args, hub)
         if client_config is not None:
             # The plan knows the final context, so the settings can name it.
             client_config = build_client_config(
@@ -3903,7 +3917,7 @@ def main(argv: list[str] | None = None) -> int:
     if plan_only:
         return 0
 
-    # Only checked on a real launch: --dry-run/--print-cmd plans may target another box.
+    # Only a real launch is refused for lack of RAM. A printed plan is still useful.
     if not args.skip_ram_check:
         try:
             warning = check_host_ram(

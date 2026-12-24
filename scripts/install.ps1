@@ -142,7 +142,7 @@ if ($DryRun) {
     Write-Host "[dry-run] install_dir=$InstallDir"
     Write-Host "[dry-run] shim_path=$shimCmdPath"
     Write-Host "chonk --model D:\models\NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"
-    Write-Host "chonk run nemochonk   # v3.0 and later: downloads the model, then starts it"
+    Write-Host "chonk run nemochonk   # v2.3.0 and later: downloads the model, then starts it"
     $ErrorActionPreference = $prevErrorAction
     return
 }

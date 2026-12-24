@@ -84,29 +84,34 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
     assert len(files) == len(set(files)), "A file appears twice"
     expected = {
         "common/speculative.cpp",
-        "ggml/include/ggml-cuda.h",
+        "ggml/include/ggml-chonk-cuda.h",
+        "ggml/src/ggml-cuda/chonk/gated-delta-net-mma.cu",
+        "ggml/src/ggml-cuda/chonk/graph-cache-validate.h",
         "ggml/src/ggml-cuda/ggml-cuda.cu",
-        "ggml/src/ggml-cuda/gated-delta-net-mma.cu",
-        "ggml/src/ggml-cuda/graph-cache-validate.h",
         "ggml/src/ggml-cuda/graph.cuh",
         "ggml/src/ggml-cuda/internal-ops.cu",
         "ggml/src/ggml-cuda/internal-ops.cuh",
-        "src/chonk-prefill.h",
-        "src/chonk-runtime.h",
+        "src/chonk/chonk-prefill.h",
+        "src/chonk/chonk-runtime.h",
+        "src/chonk/expert-key.h",
+        "src/chonk/expert-set.h",
+        "src/chonk/expert-store.h",
+        "src/chonk/nvme-direct.cpp",
+        "src/chonk/route-trace.cpp",
+        "src/chonk/visit-schedule.h",
         "src/llama-context.cpp",
         "src/llama-graph.cpp",
         "src/llama-graph.h",
         "src/llama-moe-cache.cpp",
         "src/llama-moe-cache.h",
-        "src/models/deepseek2.cpp",
-        "src/models/deepseek4.cpp",
         "src/models/nemochonk.cpp",
-        "src/models/qwen35moe.cpp",
-        "src/models/qwen3next.cpp",
         "src/models/qwen4exp.cpp",
-        "tests/test-draft-fit.cpp",
+        "tests/chonk/test-draft-fit.cpp",
     }
     assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
+    # chonk code lives in new files. 88 = 77 for chonk + 11 only for the backport of llama.cpp PR 35707.
+    new = patch_text.count("\nnew file mode ")
+    assert (len(files) - new, new) == (88, 126), "Update the file counts in README.md and docs/BENCHMARKS.md too"
 
 
 # --- features that must stay in the engine --------------------------------------------
@@ -176,7 +181,7 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "if (has_prestage ? !ggml_cuda_prefill_set_device(p.cuda) : !ggml_cuda_prefill_begin(p.cuda, bank))",
     ),
     "ngram-acceptance-accounting": (
-        "virtual void on_draft_truncated(llama_seq_id /*seq_id*/, size_t /*n_draft*/) {}",
+        "virtual void on_draft_truncated(llama_seq_id /*seq_id*/, size_t n_draft) {",
         "void on_draft_truncated(llama_seq_id seq_id, size_t n_draft) override",
         "sinfos[seq_id].n_draft_last = n_draft;",
         "impl->on_draft_truncated(seq_id, result.size());",
@@ -257,6 +262,29 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "CHONK_PHASE_PURE_WAVES",
         "CHONK_QSA_COMPACT",
         "--cache-type-k-idx",
+    ),
+    "v2.3.0-seams": (
+        "ExpertKey",
+        "VisitSchedule",
+        "ExpertStore",
+        "ExpertSet",
+        "DraftPolicy",
+    ),
+    "v2.3.0-unified-server": (
+        "CHONK_SWEEP_UNIFIED",
+        "CHONK_PP_SINGLE_SWEEP_MTP",
+        "CHONK_SUFFIX_PATTERNS",
+    ),
+    "v2.3.0-large-models": (
+        "LLM_ARCH_GLM_LOOP",
+        "LLM_ARCH_DEEPSEEK41",
+        "CHONK_NVME_DIRECT_DECODE",
+        "CHONK_NVME_IOCP",
+        "CHONK_NVME_QD",
+        "CHONK_NVME_SLOT_MIB",
+        "CHONK_PIN_BUDGET_GIB",
+        "CHONK_ROUTE_TRACE",
+        "LLAMA_CHONK_EXPERT_SET",
     ),
 }
 

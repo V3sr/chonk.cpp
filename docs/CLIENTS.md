@@ -3,7 +3,7 @@
 ## Start the server
 
 ```bash
-chonk run nemochonk --port 8080              # v3.0 and later: downloads the model if needed
+chonk run nemochonk --port 8080              # v2.3.0 and later: downloads the model if needed
 chonk -m MODEL.gguf --preset auto --port 8080  # a GGUF file that you already have
 ```
 

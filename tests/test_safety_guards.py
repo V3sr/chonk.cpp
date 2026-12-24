@@ -181,13 +181,15 @@ def test_main_skip_ram_check_launches(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert len(launches) == 1 and launches[0][0].endswith("llama-server")
 
 
-def test_main_dry_run_and_print_cmd_skip_ram_check(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_printed_plans_are_not_refused_for_lack_of_ram(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def _no_read(*a, **k):
-        raise AssertionError("meminfo must not be read for --dry-run/--print-cmd")
+        raise AssertionError("meminfo must not be read for --dry-run")
 
     model = _sparse(tmp_path / "NemoChonk.gguf", 50 * GIB)
     monkeypatch.setattr(cl, "read_mem_available_bytes", _no_read)
     assert cl.main(_main_args(model, "--dry-run")) == 0
+    # --print-cmd plans for the free RAM of this machine, but it starts nothing.
+    monkeypatch.setattr(cl, "read_mem_available_bytes", lambda *a, **k: 8 * GIB)
     assert cl.main(_main_args(model, "--print-cmd")) == 0
 
 

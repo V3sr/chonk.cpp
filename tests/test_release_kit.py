@@ -428,7 +428,7 @@ def test_release_workflow_engine_p0_p1_gates() -> None:
 
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
-    assert data["env"]["CHONK_ENGINE_COMMIT"] == "80cdf04eabbe6077debf7a4d00ac4fe74be75f92"
+    assert data["env"]["CHONK_ENGINE_COMMIT"] == "f1abcd2faf7bb445cf104796d40e75a8e8204f25"
     for legacy in ("use_v2_0", "apply_v2", "v1.1"):
         assert legacy not in raw, f"Legacy build mode left in the release workflow: {legacy}"
 

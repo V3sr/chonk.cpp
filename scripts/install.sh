@@ -218,7 +218,7 @@ main() {
     echo "[dry-run] install_dir=${INSTALL_DIR}"
     echo "[dry-run] shim_path=${SHIM_PATH}"
     echo "chonk --model /path/to/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf --preset auto"
-    echo "chonk run nemochonk   # v3.0 and later: downloads the model, then starts it"
+    echo "chonk run nemochonk   # v2.3.0 and later: downloads the model, then starts it"
     exit 0
   fi
 

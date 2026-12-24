@@ -103,16 +103,16 @@ Run this mode without a draft model. Most of the decode time is the upload of mi
 
 ### GLM-5.4 and DeepSeek-V4.1-Flash
 
-`chonk_launch.py` recognizes both from the GGUF header (`glm-loop` and `deepseek41`). They need a v3.0 engine. There are no speed measurements for GLM-5.4 yet.
+`chonk_launch.py` recognizes both from the GGUF header (`glm-loop` and `deepseek41`). They need the v2.3.0 engine or later. GLM-5.4 has only been timed on Windows, on one RTX 3090. See the [GLM-5.4 results](BENCHMARKS.md#glm-54-754b-from-nvme). DeepSeek-V4.1-Flash has no speed measurements yet.
 
-- **GLM-5.4:** Uses the MoE cache on every GPU. If the model is over 0.75x the free RAM, the file is mapped (`-lm auto`) instead of copied. Over 1.2x, missing experts are read with direct I/O during decode, in reads of up to 4 MiB. GPUs up to 24 GB default to `-ub 512`. With `--draft` it adds `--swa-full`.
+- **GLM-5.4:** Uses the MoE cache on every GPU. If the model is over 0.75x the free RAM, the file is mapped (`-lm auto`) instead of copied. Over 1.2x, missing experts are read with direct I/O during decode, in reads of up to 4 MiB. GPUs up to 24 GB default to `-c 4096 -ub 512`. That context is too small for coding agents such as Claude Code, so pass a larger `-c` for those. With `--draft` it adds `--swa-full`.
 - **DeepSeek-V4.1-Flash:** Runs from VRAM if the estimated size fits, otherwise with the MoE cache.
 
-| Option (CUDA, v3.0 engine) | Effect |
+| Option (CUDA, v2.3.0 engine) | Effect |
 |---|---|
 | `--nvme-direct-decode auto\|on\|off` | Direct I/O for missing experts during decode. `auto` follows the GLM-5.4 rule above |
 | `--nvme-threads N` | Reader threads for direct I/O, 1 to 32 |
-| `--nvme-qd N` | Reads in flight on Windows, 1 to 64. The default is 32. Linux reads with threads instead |
+| `--nvme-qd N` | Reads in flight on Windows, 1 to 64. The default is 16. Linux reads with threads instead |
 | `--pin-budget-gib G` | Most host RAM to pin for experts with `-lm auto`. The engine still leaves 4 GiB free |
 | `--expert-set PATH` | Fills the MoE cache at the start from a ranking of experts |
 | `--route-trace PATH` | Records the selected experts for `scripts/analyze_glm54_trace.py`. Slower, so leave it off for speed benchmarks |
