@@ -510,3 +510,12 @@ def test_helper_scripts_are_documentation_for_github(name):
     assert (ROOT / "scripts" / name).read_bytes().startswith(b"#!/usr/bin/env python3\n")
     rules = (ROOT / ".gitattributes").read_text().splitlines()
     assert "scripts/*.py linguist-documentation" in rules and f"scripts/{name} text eol=lf" in rules
+
+
+def test_nvme_qd_help_matches_decode_default(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cl.parse_args(["--help"])
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    expected = f"Default: {cl.NVME_DECODE_DEFAULTS['CHONK_NVME_QD']} with direct decode"
+    assert expected in help_text

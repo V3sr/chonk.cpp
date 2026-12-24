@@ -142,7 +142,7 @@ This is a cleanup, not a speedup. On an RTX 3090, PP32K had a median of `3,947` 
 
 `chonk` recognizes GLM-5.4 (`glm-loop`) and DeepSeek-V4.1-Flash (`deepseek41`) from the GGUF header and picks the memory settings.
 
-We ran a 185 GB [GLM-5.4 IQ1_M GGUF](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) on one RTX 3090 with 64 GB of RAM. It works, but it is slow: about **0.27 tok/s** decode, because most experts come from the SSD. Think of it as proof that the model runs, not as a chat setup.
+We ran a 185 GB [GLM-5.4 IQ1_M GGUF](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) on one RTX 3090 with 64 GB of RAM. It works, but it is slow: **0.27 tok/s** in one 16-token run with tuned settings; longer 48-token replies in a separate run got **0.14 to 0.16 tok/s**, because most experts come from the SSD. Think of it as proof that the model runs, not as a chat setup. The command below uses launcher defaults, which we have not timed.
 
 ```bash
 chonk -m GLM-5.4-Uncensored-GSQ-RCO-IQ1_M-00001-of-00005.gguf

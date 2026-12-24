@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_v30_seams.py: file ceiling and ordered series gate for chonk v3.0."""
+"""check_v30_seams.py: file ceiling and ordered series gate for chonk v2.3+."""
 import argparse, json, re, sys
 
 NEW_OK = ("src/chonk/", "common/chonk", "ggml/src/ggml-cuda/chonk/", "ggml/src/ggml-cpu/chonk/",

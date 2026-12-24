@@ -25,7 +25,7 @@ chonk clients openwebui
 chonk clients openai
 ```
 
-Without `-c`, `chonk clients claude-code` asks the server on that port for its context size. The output uses `export` on Linux and `$env:` (PowerShell) on Windows. `--os linux` or `--os windows` selects one. On v2.3, use `--print-client-config NAME`, which also works together with `--print-cmd`, `--dry-run` and `--json`.
+Without `-c`, `chonk clients claude-code` asks the server on that port for its context size. The output uses `export` on Linux and `$env:` (PowerShell) on Windows. `--os linux` or `--os windows` selects one. On v2.3-rc1, use `--print-client-config NAME`, which also works together with `--print-cmd`, `--dry-run` and `--json`.
 
 ## Claude Code
 

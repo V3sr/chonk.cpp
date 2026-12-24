@@ -32,7 +32,7 @@ NemoChonk with the MTP draft in one server, `-ub 4096`, `--spec-draft-n-max 2` a
 | PP32K | 2,881.85 | 3,633.45 | n/a | Yes, both runs |
 | JSON list, 192 tokens | 104.11 | 146.42 | 184/184, both runs | Yes, both runs |
 
-*Run 1 is the first request of its kind after the server started. The JSON list repeats one simple pattern, so every draft was accepted. Expect less on normal text. This test ran on `222420f`, six commits before `f1abcd2`, and has not been repeated. `chonk_launch.py` does not set the first two variables, so set them yourself.*
+*Run 1 is the first request of its kind after the server started. The JSON list repeats one simple pattern, so every draft was accepted. Expect less on normal text. This test ran on `222420f`, six commits before `f1abcd2`, and has not been repeated. `chonk_launch.py` does not set the first two variables, and it clears inherited `CHONK_SUFFIX_PATTERNS`, so set the first two yourself and pass `--suffix-patterns` when using the launcher.*
 
 ### GLM-5.4 754B from NVMe
 
@@ -42,7 +42,7 @@ One 31-token prompt with 16 output tokens, one run per row:
 
 | Expert reads | Pinned RAM (MiB) | Prompt (tok/s) | Decode (tok/s) | Read speed (GB/s) |
 | - | - | - | - | - |
-| Direct I/O, completion port, 16 in flight (default) | 16,248 | 0.210 | **0.272** | **0.860** |
+| Direct I/O, completion port, 16 in flight (default read settings) | 16,248 | 0.210 | **0.272** | **0.860** |
 | Direct I/O, 16 reader threads | 16,248 | 0.168 | 0.271 | 0.597 |
 | Direct I/O, completion port, 16 in flight + `--expert-set` | 16,248 | **0.280** | 0.175 | 0.807 |
 | Direct I/O, completion port, 32 in flight | 14,904 | 0.209 | 0.127 | 0.633 |
@@ -51,14 +51,14 @@ One 31-token prompt with 16 output tokens, one run per row:
 - **Direct I/O against file mapping:** The default finished the request in 202.9 seconds. File mapping had not finished after 600 seconds, when the test stopped it. It never reported a decode speed, so we give no ratio.
 - **Completion port against threads:** Reads were 44% faster and the prompt 25% faster. Decode was the same.
 - **Expert ranking:** `--expert-set` made the prompt 33% faster and decode 36% slower, so it stays off by default.
-- **Queue depth:** 16 reads in flight beat 32, and 16 is now the default. The run with 32 had 1,344 MiB less pinned RAM, and its read speed includes one extra request, so the comparison is not exact.
+- **Queue depth:** 16 reads in flight beat 32, and 16 is now the launcher default with direct decode (bare `llama-server` still defaults to 32). The run with 32 had 1,344 MiB less pinned RAM, and its read speed includes one extra request, so the comparison is not exact.
 - **Output:** All four finished runs returned the same text.
 
 **Loop trace:** A separate run recorded the experts of 128 tokens. In the looped layers, 52.09% of the experts picked in the second pass were also picked in the first pass for the same token (14,469 of 27,776). The cache hit rate was 18.2% outside the loop, 35.7% in the first pass and 49.0% in the second. That fits with the second pass reusing experts from the first, but we ran no control without the loop-aware cache. The three prompts of this run decoded at 0.136 to 0.160 tok/s with 32 reads in flight and 19,968 MiB pinned.
 
 **The drive:** The test SSD is a Crucial P3 Plus 4 TB (`CT4000P3PSSD8`), a budget QLC drive without DRAM. It keeps its address table in a small buffer in host RAM. Scattered expert reads probably overflow that buffer, which would explain direct reads below 1 GB/s, but we did not measure it. We have not tested any other drive.
 
-**Settings:** `-cmoe --moe-cache-fit -fitt 1536 -c 4096 -b 512 -ub 512 -np 1 -lm auto -ctk q8_0 -ctv q8_0`, with `CHONK_PIN_BUDGET_GIB=16` for the table. `chonk_launch.py` leaves more VRAM free, so its expert cache is smaller than in these runs.
+**Settings:** `-cmoe --moe-cache-fit -fitt 1536 -c 4096 -b 512 -ub 512 -np 1 -lm auto -ctk q8_0 -ctv q8_0`, with `CHONK_PIN_BUDGET_GIB=16` for the table. `CHONK_PIN_BUDGET_GIB=16` is not a launcher default (the launcher omits it so the engine defaults to half of host RAM minus 4 GiB), and `chonk_launch.py` leaves more VRAM free, so its expert cache is smaller than in these runs.
 
 **DeepSeek-V4.1-Flash:** The engine and launcher support it (`deepseek41`). We have no speed results for it yet.
 

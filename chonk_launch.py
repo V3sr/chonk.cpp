@@ -3665,7 +3665,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help=f"Reader threads for direct I/O (1..{NVME_THREADS_MAX}). Needs a v2.3.0 engine. Default: engine default (8)")
     p.add_argument("--nvme-qd", type=int, default=None, metavar="N",
                    help=f"Direct I/O reads in flight with the Windows completion port reader (1..{NVME_QD_MAX}). Needs a v2.3.0 engine. "
-                   "Default: 32")
+                   f"Default: {NVME_DECODE_DEFAULTS['CHONK_NVME_QD']} with direct decode (bare engine default: 32)")
     p.add_argument("--pin-budget-gib", type=float, default=None, metavar="G",
                    help="Most host RAM in GiB that the engine may pin for experts with -lm auto. It still leaves 4 GiB free. Needs a "
                    "v2.3.0 engine. Default: half of the RAM minus 4 GiB")
