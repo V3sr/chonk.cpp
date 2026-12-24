@@ -24,6 +24,7 @@ Options:
 | `--v2.3`, `--low-ram` | Accepted, but not needed. Every build already uses the v2.3 engine |
 | `--no-fetch` | Build an existing `--src` tree as-is |
 | `--vulkan` | Build the Vulkan backend instead of CUDA |
+| `--portable` | Build portable x86-64 AVX2/FMA binaries (`-DGGML_NATIVE=OFF`, no host-only GFNI/AVX-512) |
 | `--bundle-cuda-libs` | Copy cudart, cuBLAS and NCCL next to the binaries, for hosts with only the driver |
 | `--dry-run` | Print the steps without running them |
 

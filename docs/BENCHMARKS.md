@@ -38,7 +38,7 @@ NemoChonk with the MTP draft in one server, `-ub 4096`, `--spec-draft-n-max 2` a
 
 v2.3.0 includes day-1 engine and launcher support for **GLM-5.4 (`glm-loop`)** (backported from [ggml-org/llama.cpp#35707](https://github.com/ggml-org/llama.cpp/pull/35707)) and **DeepSeek-V4.1-Flash (`deepseek41`)**.
 
-- **GLM-5.4 (`glm-loop`):** `chonk_launch.py` detects `glm-loop` from the GGUF header, configures loop-aware visit-weighted MoE caching and pinning, maps files larger than host RAM (`-lm auto`), and enables direct NVMe expert reads (`--nvme-direct-decode`, default queue depth `16` on Windows IOCP). Full public speed benchmarks for GLM-5.4 are deferred until `Q4` GGUFs and the `v3.0.0` NVMe/loop-carry stack are ready.
+- **GLM-5.4 (`glm-loop`):** `chonk_launch.py` detects `glm-loop` from the GGUF header and configures loop-aware visit-weighted MoE caching and pinning. On CUDA, GLM-5.4 maps the model above 0.75x free RAM and enables direct NVMe decode reads above 1.2x free RAM (`--nvme-direct-decode`, default queue depth `16` on Windows IOCP). Full public speed benchmarks for GLM-5.4 are deferred until `Q4` GGUFs and the `v3.0.0` NVMe/loop-carry stack are ready.
 - **DeepSeek-V4.1-Flash (`deepseek41`):** Engine and launcher support are included; speed benchmarks are not yet published.
 - **Options:** See [docs/LINUX.md](LINUX.md#glm-54-and-deepseek-v41-flash) for `--nvme-direct-decode`, `--nvme-qd`, `--nvme-threads`, `--pin-budget-gib`, `--expert-set` and `--route-trace`.
 
@@ -270,7 +270,7 @@ At eight requests, the 16 GB A4000 delivered 103.93 tok/s and the 12 GB 3060 del
 
 ## Eight coding agents on one GPU
 
-Linux RTX 5090 · Q8_0-MXFP4 · 8 agents · 6.9s parallel vs 16.2s serial · 2.33x faster · 261.7 tok/s · 8/8 PASS on both runs.
+Linux RTX 5090 | Q8_0-MXFP4 | 8 agents | 6.9s parallel vs 16.2s serial | 2.33x faster | 261.7 tok/s | 8/8 PASS on both runs.
 
 The [swarm example](https://github.com/V3sr/chonk.cpp/blob/v2.0.0/examples/chonk_swarm_demo.py) executes generated Python. **It is not a sandbox.** Use a disposable environment without secrets.
 
@@ -298,29 +298,11 @@ With `n_match=12`, all six edits in the three-GPU rerun matched the archived con
 
 ## Model downloads and SHA-256 checksums
 
-| Model | File or source | Size | Use or mean KLD |
-| - | - | - | - |
-| NemoChonk | [`Q8_0-MXFP4`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf) | 53.38 GB | Speed tables. 0.00211 KLD vs BF16-MXFP4 |
-| NemoChonk | [`Q6_K-MXFP4`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf) | 52.19 GB | 0.00475 KLD vs BF16-MXFP4. 0.001809 KLD vs stock over 572 chunks |
-| NemoChonk | [`DualBank-H128-IQ3_S-im256`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf) | 42.38 GiB | 0.030447 KLD vs Q6_K-MXFP4. Set `CHONK_DUALBANK_ENABLE=1` |
-| NemoChonk | [`mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf) | 1.80 GiB | Optional MTP draft |
-| NemoChonk | [ggml-org Q8_0 projector](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/blob/main/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf) | 1.83 GB | Vision |
-| Qwen4 | [Unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main) `UD-IQ4_XS`, `UD-Q4_K_M`, `Q8_0` | Varies | Speed tests used UD-IQ4_XS shard 1. [ggml-org](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/main) lists plain `Q4_K_M`. |
-| Qwen4 | [`dflash2-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/dflash2-Qwen4-35B-A3B-Q4_K_M.gguf) | 229 MiB | DFlash-2 draft for text |
-| Qwen4 | [`Qwen4-35B-A3B-engram-Q8_0.gguf_file`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/Qwen4-35B-A3B-engram-Q8_0.gguf_file) | 20.27 GiB | Host embedding table. **0.0000 PLE KLD**. Keep the extension. |
-| Qwen4 | [`mmproj-Qwen4-35B-A3B-Q8_0.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/mmproj-Qwen4-35B-A3B-Q8_0.gguf) | 586 MiB | Vision projector |
-| Qwen4 | [`adapters/qwen4_astra_wsp_v4.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/adapters/qwen4_astra_wsp_v4.gguf) | 489 KiB | LoRA adapter. **0.000205 KLD** over 16 chunks |
-
-| File | Bytes | SHA-256 | Use |
-| - | - | - | - |
-| [`NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf) | 53,382,838,528 | `e79d2191f53f239f8e136d73a755d0cec24f28c12bf636005b4f5465d9cd474a` | 0.00211 KLD vs BF16-MXFP4 |
-| [`NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf) | 52,189,010,176 | `f4a6c4bd3ba7295386db7d239c503aa6d2787b4f3acfbf7e5b8bb3540a64869f` | 0.00475 KLD vs BF16-MXFP4. 0.001809 KLD vs stock over 572 chunks |
-| [`NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf) | 45,505,748,960 | `37dded6c3c280cd4ae6461f665302ca32cd73d32e1aff729c108a921927870e4` | 42.38 GiB, 0.030447 KLD vs Q6_K-MXFP4 |
-| [`mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf) | 1,928,586,464 | `62d56f8c3599cdc8299c33f05ce162053ca425027100b1edefb8ef8080f9069e` | Optional MTP draft |
+See [Quickstart](../README.md#quickstart) for model downloads and SHA-256 checksums.
 
 ## Quantization error
 
-On a Windows RTX 3090, Q6_K-MXFP4 completed 572/572 WikiText-2 chunks (292,864 tokens processed). Mean KLD was 0.001809 ± 0.000025 against reused stock logits. PPL was 6.6908 vs 6.6890 for stock. SameTopP was 98.045%.
+On a Windows RTX 3090, Q6_K-MXFP4 completed 572/572 WikiText-2 chunks (292,864 tokens processed). Mean KLD was 0.001809 +/- 0.000025 against reused stock logits. PPL was 6.6908 vs 6.6890 for stock. SameTopP was 98.045%.
 
 **Compact H128-IQ3_S** (42.38 GiB) averaged 0.030447 KLD against Q6_K-MXFP4 on 32 WikiText-2 chunks in an earlier Windows RTX 3090 run. Load it with `CHONK_DUALBANK_ENABLE=1` in chonk.cpp. The speed tests used Q8_0-MXFP4. We left out Uniform-IQ3_S because its KLD (0.142915) exceeded 0.050.
 
@@ -369,8 +351,8 @@ Contributed Linux `sm_89` measurements by `carteakey` on a personal desktop: NVI
 
 **4,088-position KLD vs `llama.cpp` f16 KV (`8` chunks x `n_ctx=1024`, same `MXFP4_MOE` GGUF; note that at `n_ctx=1024` the sparse-attention mask is inactive):**
 
-- v2.0.0 + `#35176` (PR `#14`, `q8_0` KV): `0.002872 ± 0.000112`, median `0.000671`, `Same top p: 97.896 ± 0.224%`.
-- MegaChonk (`q8_0` KV, identical in full-pin and partial-pin `24/28`): `0.002763 ± 0.000109`, median `0.000619`, `Same top p: 98.043 ± 0.217%`.
+- v2.0.0 + `#35176` (PR `#14`, `q8_0` KV): `0.002872 +/- 0.000112`, median `0.000671`, `Same top p: 97.896 +/- 0.224%`.
+- MegaChonk (`q8_0` KV, identical in full-pin and partial-pin `24/28`): `0.002763 +/- 0.000109`, median `0.000619`, `Same top p: 98.043 +/- 0.217%`.
 
 ### Notes for other 12 GB owners
 
@@ -382,7 +364,7 @@ Contributed Linux `sm_89` measurements by `carteakey` on a personal desktop: NVI
 
 ### What Strata measured
 
-Against chonk.cpp v2.0, Strata led on PP32K on all three GPUs. On the 5090, Ultra reported 10,116.3 prompt tok/s and v2.0 measured 3,852.05. v2.1 measured 12,809.03 on the 5090 and 3,912.38 on the 3090; v2.1 has no 4090 run. The opt-in v2.3 kernels reached 14,212.48 and 4,331.67. The teams used different prompts and packs on different hosts.
+Against chonk.cpp v2.0, Strata led on PP32K on all three GPUs. On the 5090, Ultra reported 10,116.3 prompt tok/s and v2.0 measured 3,852.05. v2.1 measured 12,809.03 on the 5090 and 3,912.38 on the 3090; v2.1 has no 4090 run. The opt-in v2.3-rc1 kernels reached 14,212.48 and 4,331.67. The teams used different prompts and packs on different hosts.
 
 | Engine | Workload | RTX 5090 | RTX 4090 | RTX 3090 |
 | - | - | - | - | - |
@@ -394,7 +376,7 @@ Against chonk.cpp v2.0, Strata led on PP32K on all three GPUs. On the 5090, Ultr
 | chonk.cpp v2.0 | Concurrent C32 (aggregate) | 733.5 | 443.8 | 431.8 |
 | chonk.cpp v2.0 | PP32K | 3,852 | 2,565 | 2,081 |
 | chonk.cpp v2.1 | PP32K | **12,809** | n/a | **3,912** |
-| chonk.cpp v2.3 (opt-in) | PP32K | **14,212** | n/a | **4,332** |
+| chonk.cpp v2.3-rc1 (opt-in) | PP32K | **14,212** | n/a | **4,332** |
 | Strata | Ultra DMTP-5 | 326.5 | 139.5 | 119.7 |
 | Strata | Compact DMTP-5 | 367.8 | 210.3 | 146.6 |
 | Strata | Controller limit (requests) | 1 | 1 | 1 |
@@ -415,7 +397,7 @@ We tested the #8 fix and tried to reproduce #9 on a Windows RTX 3090 at `2f2ac13
 
 chonk.cpp builds on [llama.cpp](https://github.com/ggml-org/llama.cpp) by the ggml authors (MIT). Thanks to [lesterppo for the CPU portability warning in #11](https://github.com/V3sr/chonk.cpp/pull/11) and SampleGHUsername for [#8](https://github.com/V3sr/chonk.cpp/issues/8) and [#9](https://github.com/V3sr/chonk.cpp/issues/9).
 
-Mistral and NVIDIA pretrained NemoChonk through the Nemotron Coalition. The [Mistral 5 Ecosystem Open-Weight License](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md) covers its weights. © 2026 Mistral. [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) uses Apache-2.0. We used [Unsloth's UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) and the [ggml-org projector](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF).
+Mistral and NVIDIA pretrained NemoChonk through the Nemotron Coalition. The [Mistral 5 Ecosystem Open-Weight License](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md) covers its weights. (c) 2026 Mistral. [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) uses Apache-2.0. We used [Unsloth's UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) and the [ggml-org projector](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF).
 
 On the same Windows run, `nemo_vision` and `qwen_vision` returned HTTP 200. We checked response status only.
 

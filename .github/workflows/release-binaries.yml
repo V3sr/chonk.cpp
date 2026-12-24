@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag for workflow_dispatch (required, e.g. v2.0.0)"
+        description: "Release tag, e.g. v2.3.0 (required unless running from a tag)"
         required: false
         type: string
         default: ""

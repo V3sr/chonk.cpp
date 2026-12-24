@@ -7,7 +7,7 @@ chonk run nemochonk --port 8080              # v2.3.0 and later: downloads the m
 chonk -m MODEL.gguf --preset auto --port 8080  # a GGUF file that you already have
 ```
 
-From a source checkout, use `python chonk_launch.py` instead of `chonk`. `chonk run` and `chonk serve` print the client URLs and the exact context size when they start.
+From a Linux source checkout, use `python chonk_launch.py --bin-dir llama_src/build/bin` instead of `chonk` (or `python chonk_launch.py` when `llama-server` is already on `PATH`). `chonk run` and `chonk serve` print the client URLs and the exact context size when they start.
 
 | API | Base URL | Clients on this page |
 |---|---|---|
@@ -25,7 +25,7 @@ chonk clients openwebui
 chonk clients openai
 ```
 
-Without `-c`, `chonk clients claude-code` asks the server on that port for its context size. The output uses `export` on Linux and `$env:` (PowerShell) on Windows. `--os linux` or `--os windows` selects one. On v2.3-rc1, use `--print-client-config NAME`, which also works together with `--print-cmd`, `--dry-run` and `--json`.
+Without `-c`, `chonk clients claude-code` asks the server on that port for its context size. The output uses `export` on Linux and `$env:` (PowerShell) on Windows. `--os linux` or `--os windows` selects one. The equivalent launcher flag is `--print-client-config NAME`, which also works together with `--print-cmd`, `--dry-run` and `--json`.
 
 ## Claude Code
 

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="hero-title hero-desc">
-<title id="hero-title">chonk.cpp v2.0 | Sparse MoE inference on one consumer GPU</title>
+<title id="hero-title">chonk.cpp v2.3 | Sparse MoE inference on one consumer GPU</title>
 <desc id="hero-desc">2f2ac13 · NemoChonk 95B (49.7 GiB) on one GPU with host RAM. At 32 slots the 5090 generated 733.5 tok/s including prefill. Each slot ran a numbered Python task with 30 input and 128 output tokens, 512 context and no draft. Only the 5090 ran a 64-token warmup per request. C32 aggregate: RTX 4090 443.8, RTX 3090 431.8. Linux RTX 5090 decode tok/s with MTP + n-gram and warmup: Cold 218.5, Warm 623.4 (41 in / 256 out), 501.3 diverse 4K. The three-GPU rerun matched 6/12 W31 sequences, all edits. On the RTX 3090, Qwen4 averaged 195.7 decode tok/s on four fresh prompts. Q6_K-MXFP4 averaged 0.0018 KLD on 572 WikiText-2 chunks.</desc>
 <defs>
   <pattern id="hero-grid-light" width="32" height="32" patternUnits="userSpaceOnUse">
@@ -37,7 +37,7 @@
 
 <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-weight="600">
   <text x="52" y="55" fill="#425466" font-size="17">NemoChonk 95B  ·  RTX 5090  ·  Q8_0-MXFP4</text>
-  <text x="762" y="55" text-anchor="end" fill="#425466" font-size="15">2f2ac13</text>
+  <text x="762" y="55" text-anchor="end" fill="#425466" font-size="15">v2.0 baseline · 2f2ac13</text>
   <g transform="translate(52 83) scale(0.86)">
 <path transform="translate(0 0)" d="M62 22H21Q0 22 0 43V69Q0 90 21 90H62V71H25Q21 71 21 66V46Q21 41 25 41H62Z" fill="#0F172A"/>
 <path transform="translate(72 0)" d="M0 0H21V22H46Q68 22 68 44V90H47V47Q47 41 41 41H21V90H0Z" fill="#0F172A"/>
@@ -49,7 +49,7 @@
 <path transform="translate(495 0)" d="M0 113V22H46Q68 22 68 43V69Q68 90 46 90H21V113ZM21 41V71H42Q47 71 47 66V46Q47 41 42 41Z" fill="#047857"/>
 <path transform="translate(574 0)" d="M0 113V22H46Q68 22 68 43V69Q68 90 46 90H21V113ZM21 41V71H42Q47 71 47 66V46Q47 41 42 41Z" fill="#047857"/>
 </g>
-  <text x="635" y="147" font-size="38" fill="#047857">v2.0</text>
+  <text x="635" y="147" font-size="38" fill="#047857">v2.3</text>
   <path d="M478 211V299" stroke="#9FB4C9" stroke-width="2"/>
   <text x="52" y="230" font-size="16" fill="#425466">Single-user decode · tok/s</text>
   <text x="52" y="280" font-size="26" fill="#047857">Cold 218.5  /  Warm 623.4</text>

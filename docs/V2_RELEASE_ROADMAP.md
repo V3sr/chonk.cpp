@@ -1,4 +1,4 @@
-# chonk.cpp v2.3 Prebuilt Release Architecture
+# chonk.cpp v2.3.0 prebuilt releases
 
 chonk.cpp ships prebuilt binaries and 1-line installers alongside the cross-platform GPU tier launcher so users do not need to clone `llama.cpp`, apply patches, or compile CUDA manually.
 
@@ -19,7 +19,6 @@ Each manual `workflow_dispatch` release build produces four self-contained archi
 
 ## 1-Line Public Installers
 
-- Linux: `curl -fsSL https://raw.githubusercontent.com/V3sr/chonk.cpp/main/scripts/install.sh | bash`
-- Windows: `irm https://raw.githubusercontent.com/V3sr/chonk.cpp/main/scripts/install.ps1 | iex`
+See [version-pinned installation instructions](../README.md#quickstart) for the current Linux Bash and Windows PowerShell installer commands.
 
 Both installers verify `SHA256SUMS.txt` fail-closed before extraction, stage upgrades atomically with backup/rollback, auto-detect NVIDIA CUDA vs Vulkan, install the `chonk` CLI shim, and print the 1-line `chonk --model ...` command.
