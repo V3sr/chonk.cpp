@@ -84,8 +84,9 @@ RESIDENT_MIN_SPARE_MIB = 512
 # Compute buffers grow with -ub, so these smaller sizes are tried before the plan gives up on residency.
 RESIDENT_UBATCH_LADDER: tuple[int, ...] = (4096, 2048, 1024)
 
-# GLM-5.4 (glm-loop) is far larger than most hosts' RAM. Up to the first share of free RAM its experts may be copied into
-# pinned memory. Above the second one most reads come from the disk, so decode uses direct I/O.
+# GLM-5.4 (glm-loop) and the other models that is_large_nvme_moe names are larger than most hosts' RAM. Up to the first
+# share of free RAM their experts may be copied into pinned memory. Above the second one most reads come from the disk, so
+# decode uses direct I/O.
 GLM_LOOP_PIN_MAX_RAM_SHARE = 0.75
 GLM_LOOP_NVME_MIN_RAM_SHARE = 1.2
 # Ranges of CHONK_NVME_THREADS and CHONK_NVME_QD in the engine.
@@ -683,12 +684,20 @@ _GGUF_ARCH_TO_FAMILY: dict[str, str] = {
     "deepseek41": "deepseek-moe",
     "glm-loop": "glm-loop",
     "mistral3": "mixtral",
+    "mistral4": "mixtral",
     "mistral-large4": "mixtral",
     "nemotron_h": "generic",
     "nemotron-h": "generic",
     "nemotron_h_moe": "generic",
     "openai-moe": "generic",
+    "glm4moe": "generic",
+    "glm-dsa": "generic",
     "glm5-next": "generic",
+    "minimax-m2": "generic",
+    "minimax-m3": "generic",
+    "kimi-k3": "generic",
+    "kimi-k31": "generic",
+    "step35": "generic",
 }
 
 
@@ -948,6 +957,8 @@ class ModelVariant:
     # Models around 30B have small dense weights, which leaves VRAM for more context.
     compact: bool = False
     has_mtp: bool = True
+    # Larger than the RAM of most hosts, see is_large_nvme_moe.
+    large: bool = False
 
 
 _QWEN_MOE_ARCHS = ("qwen4exp", "qwen4moe", "qwen35moe", "qwen3next", "qwen3moe")
@@ -957,17 +968,30 @@ _GLM_LOOP_NAME = r"glm[-_ ]?5\.4(?!\d)"
 
 # First match wins, so names that are also part of another model's name come first.
 MODEL_VARIANTS: tuple[ModelVariant, ...] = (
+    ModelVariant(
+        "nemochonk-flash-422b", "nemochonk", ("nemochonk", "nemotron_h_moe"), r"nemochonk-?flash|(?<!\d)422b", "relu2", large=True),
     ModelVariant("nemochonk-95b", "nemochonk", ("nemochonk", "nemotron_h_moe"), r"nemochonk|95b-a7b", "relu2"),
     ModelVariant("ornith-1.5", "qwen4-moe", ("ornith", *_QWEN_MOE_ARCHS), r"ornith", "silu", compact=True),
     ModelVariant("cascade-3-30b-a3b", "generic", _NEMOTRON_ARCHS, r"cascade-?3", "relu2", compact=True),
     ModelVariant("qwen4-35b-a3b", "qwen4-moe", _QWEN_MOE_ARCHS, r"qwen-?4.*35b", "silu", compact=True),
     ModelVariant("qwen3-30b-a3b", "qwen4-moe", ("qwen3moe",), r"qwen-?3-.*30b-a3b", "silu", compact=True, has_mtp=False),
     ModelVariant("gemma-4-26b-a4b", "generic", ("gemma4",), r"gemma-?4.*26b", "gelu", compact=True),
-    ModelVariant("deepseek-v4.1-flash", "deepseek-moe", _DEEPSEEK_ARCHS, r"deepseek-?v?4[.-]?1.*flash", "silu"),
-    ModelVariant("glm-5.4", "glm-loop", ("glm_loop",), _GLM_LOOP_NAME, "silu"),
+    ModelVariant("deepseek-v4.1-flash", "deepseek-moe", _DEEPSEEK_ARCHS, r"deepseek-?v?4[.-]?1.*flash", "silu", large=True),
+    ModelVariant("glm-5.4", "glm-loop", ("glm_loop",), _GLM_LOOP_NAME, "silu", large=True),
+    # (?!\d|-?bit) keeps a quant such as "Step-3-5bit" from reading as version 3.5.
+    ModelVariant("glm-5.3-flash", "generic", ("glm5_next",), r"glm-?5[.-]?3(?!\d|-?bit).*flash|glm-?5-?next", "silu", large=True),
+    ModelVariant("minimax-m3", "generic", ("minimax_m3",), r"minimax-?m3(?!\d)", "silu", large=True),
+    ModelVariant("kimi-k3.1", "generic", ("kimi_k31", "kimi_k3"), r"kimi-?k3[.-]?1(?!\d|-?bit)", "silu", large=True),
+    ModelVariant("step-3.5", "generic", ("step35", "step_35", "step3_5"), r"(?<![a-z])step-?3[.-]?5(?!\d|-?bit)", "silu", large=True),
+    ModelVariant(
+        "mistral-large-4", "mixtral", ("mistral_large4", "mistral4"), r"mistral-?large-?4(?!\d|-?bit)", "silu", large=True),
     ModelVariant("mistral-5-flash", "mixtral", ("mistral", "mistral3", "mistral4", "mistral_large4"), r"mistral-?5.*flash", "silu"),
 )
 _VARIANTS_BY_NAME = {v.name: v for v in MODEL_VARIANTS}
+# The model that a header with this architecture means when no other variant matches its name.
+_ARCH_DEFAULT_VARIANT = {"nemochonk": "nemochonk-95b", "glm_loop": "glm-5.4"}
+# Architectures with one model each, which is large. Their header is enough, whatever the file is called.
+_LARGE_MOE_ARCHS = ("glm-loop", "deepseek41", "minimax-m3", "kimi-k31", "step35")
 
 # Activation for models that are no known variant. "generic" stays unknown.
 _FAMILY_ACTIVATION = {"nemochonk": "relu2", "qwen4-moe": "silu", "deepseek-moe": "silu", "glm-loop": "silu", "mixtral": "silu"}
@@ -989,6 +1013,11 @@ _CAPABILITIES: dict[str, FamilyCapabilities] = {row.name: row for row in (
     # Ornith reports the qwen4-moe family, but it uses the qwen35moe graph, which has no sparse attention index.
     FamilyCapabilities("ornith", suffix_anchor=True),
 )}
+
+
+def is_large_nvme_moe(family: str, variant: ModelVariant | None = None, gguf_arch: str | None = None) -> bool:
+    """Whether the model is so large that it can stay on the disk: mapped with -lm auto, and read with direct I/O in decode."""
+    return family == "glm-loop" or (variant is not None and variant.large) or gguf_arch in _LARGE_MOE_ARCHS
 
 
 def model_capabilities(family: str, variant: ModelVariant | None = None) -> FamilyCapabilities:
@@ -1056,8 +1085,7 @@ def detect_model_variant(
             continue
         if arch is not None and arch not in variant.archs:
             continue
-        # These two architectures have one model each, whatever the file is called.
-        if arch in ("nemochonk", "glm_loop") or any(re.search(variant.pattern, label) for label in labels):
+        if _ARCH_DEFAULT_VARIANT.get(arch) == variant.name or any(re.search(variant.pattern, label) for label in labels):
             return variant
     return None
 
@@ -1806,18 +1834,23 @@ def plan_sweep_opt_ins(
     return env, notes
 
 
-def pick_glm_loop_memory(model_bytes: int | None, available_bytes: int | None) -> tuple[str, bool]:
-    """(-lm mode, whether decode mostly reads from the disk) for GLM-5.4.
+def pick_large_moe_memory(
+    model_bytes: int | None, available_bytes: int | None, *, unknown: str = "auto",
+) -> tuple[str, bool]:
+    """(-lm mode, whether decode mostly reads from the disk) for GLM-5.4 and the other large MoE models.
 
     -lm none copies every expert into pinned RAM. -lm auto maps the file, and the engine pins at most half of the RAM in
-    place. So an unknown size also gets auto, which cannot run the host out of memory.
+    place. ``unknown`` is the mode when a size is not known. auto cannot run the host out of memory.
     """
     if model_bytes is None or available_bytes is None:
-        return "auto", False
+        return unknown, False
     return (
         "none" if model_bytes <= GLM_LOOP_PIN_MAX_RAM_SHARE * available_bytes else "auto",
         model_bytes > GLM_LOOP_NVME_MIN_RAM_SHARE * available_bytes,
     )
+
+
+pick_glm_loop_memory = pick_large_moe_memory  # the name before other models used the same rule
 
 
 def plan_nvme(
@@ -2498,6 +2531,7 @@ def create_launch_plan(
         snapshots = _effective_spec_depth(profile, spec_depth)
         if _uses_wide_spec(profile, eff_family, temp, spec_type):
             snapshots = 31
+    large_moe = is_large_nvme_moe(eff_family, known, read_gguf_architecture(model))
     residency = plan_residency(
         model=model,
         profile=profile,
@@ -2517,23 +2551,25 @@ def create_launch_plan(
             moe_cache_borrow=0, selective_prefill_stream=0,
         )
         ubatch = residency.ubatch
-    elif profile.resident_vram and (
-        residency is not None or eff_family == "glm-loop" or (known is not None and known.name == "deepseek-v4.1-flash")
-        or read_gguf_architecture(model) == "deepseek41"
-    ):
-        # The two large models are only resident when the budget above proves that they fit.
+    elif profile.resident_vram and (residency is not None or large_moe):
+        # The large models are only resident when the budget above proves that they fit.
         profile = replace(
             profile, resident_vram=False, use_cmoe=True, use_moe_cache_fit=True,
             moe_cache_borrow=1, selective_prefill_stream=1,
         )
-    glm_load_mode, nvme_stream = "none", False
-    if eff_family == "glm-loop" and eff_backend == "cuda" and not pin_experts:
-        glm_load_mode, nvme_stream = pick_glm_loop_memory(model_file_bytes(model), available_ram_bytes)
+    auto_load_mode, nvme_stream = "none", False
+    if eff_backend == "cuda" and not pin_experts:
+        if eff_family == "glm-loop":
+            auto_load_mode, nvme_stream = pick_large_moe_memory(model_file_bytes(model), available_ram_bytes)
+        elif large_moe and profile.use_cmoe and not disk_stream and preset != "low-ram":
+            # Other models keep -lm none when a size is unknown. Disk streaming keeps its own way to read.
+            auto_load_mode, nvme_stream = pick_large_moe_memory(
+                model_file_bytes(model), available_ram_bytes, unknown="none")
     if preset is not None:
         if not (disk_stream or pin_experts) and profile.use_cmoe:
             if preset == "low-ram":
                 disk_stream = True
-            elif eff_family != "glm-loop":
+            elif eff_family != "glm-loop" and auto_load_mode != "auto":
                 mode = pick_low_ram_mode(profile, model=model, draft=draft, available_bytes=available_ram_bytes)
                 disk_stream = mode == "disk-stream"
                 pin_experts = mode == "pin-experts"
@@ -2555,7 +2591,7 @@ def create_launch_plan(
     nvme_env, nvme_notes = plan_nvme(
         nvme_direct_decode, profile, stream=nvme_stream, pin_experts=pin_experts, threads=nvme_threads,
         queue_depth=nvme_qd)
-    load_mode = "mmap" if disk_stream or pin_experts else glm_load_mode
+    load_mode = "mmap" if disk_stream or pin_experts else auto_load_mode
     if load_mode == "none" and nvme_env.get("CHONK_NVME_DIRECT_DECODE") == "1":
         load_mode = "auto"  # direct I/O only reads experts of a mapped file
     pin_env, pin_notes = plan_pin_budget(pin_budget_gib, profile, load_mode)
@@ -3658,9 +3694,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Write the experts that the first 256 decoded tokens select to PATH. Runs the expert lookup on the host, so "
                    "leave it off for speed benchmarks. Needs a v2.3.0 engine")
     p.add_argument("--nvme-direct-decode", choices=NVME_DIRECT_DECODE_MODES, default="auto",
-                   help="Read missing experts with direct I/O during decode. auto: on for GLM-5.4 when the model is over 1.2x the "
-                   "free RAM; on: also maps the model file (-lm auto); off: sets CHONK_NVME_DIRECT_DECODE=0. Needs a v2.3.0 engine. "
-                   "Default: auto")
+                   help="Read missing experts with direct I/O during decode. auto: on for GLM-5.4 and other large MoE models "
+                   "(NemoChonk-Flash-422B, GLM-5.3-Flash, DeepSeek-V4.1-Flash, MiniMax-M3, Kimi-K3.1, Step-3.5, Mistral-Large-4) when "
+                   "the model is over 1.2x the free RAM; on: also maps the model file (-lm auto); off: sets CHONK_NVME_DIRECT_DECODE=0. "
+                   "Needs a v2.3.0 engine. Default: auto")
     p.add_argument("--nvme-threads", type=int, default=None, metavar="N",
                    help=f"Reader threads for direct I/O (1..{NVME_THREADS_MAX}). Needs a v2.3.0 engine. Default: engine default (8)")
     p.add_argument("--nvme-qd", type=int, default=None, metavar="N",

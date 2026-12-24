@@ -40,9 +40,7 @@ v2.3.0 includes day-1 engine and launcher support for **GLM-5.4 (`glm-loop`)** (
 
 - **GLM-5.4 (`glm-loop`):** `chonk_launch.py` detects `glm-loop` from the GGUF header and configures loop-aware visit-weighted MoE caching and pinning. On CUDA, GLM-5.4 maps the model above 0.75x free RAM and enables direct NVMe decode reads above 1.2x free RAM (`--nvme-direct-decode`, default queue depth `16` on Windows IOCP). Full public speed benchmarks for GLM-5.4 are deferred until `Q4` GGUFs and the `v3.0.0` NVMe/loop-carry stack are ready.
 - **DeepSeek-V4.1-Flash (`deepseek41`):** Engine and launcher support are included; speed benchmarks are not yet published.
-- **Options:** See [docs/LINUX.md](LINUX.md#glm-54-and-deepseek-v41-flash) for `--nvme-direct-decode`, `--nvme-qd`, `--nvme-threads`, `--pin-budget-gib`, `--expert-set` and `--route-trace`.
-
-**Issue #9 is still open.** These short runs do not cover the long-session failure.
+- **Options:** See [docs/LINUX.md](LINUX.md#glm-54-deepseek-v41-flash-and-large-moe-models) for `--nvme-direct-decode`, `--nvme-qd`, `--nvme-threads`, `--pin-budget-gib`, `--expert-set` and `--route-trace`.
 
 *The receipts and logs for this section are not in this repository.*
 
@@ -131,7 +129,6 @@ The `W<=32` adaptive suffix (`CHONK_ADAPTIVE_SUFFIX_W=1`) returned the same toke
 ### Compatibility and evidence
 
 - **Qwen4 index type:** `-ctkidx` sets the type of the sparse attention index. The default, `auto`, uses `q8_0` when `-ctk` is below 8 bits. Before v2.3 the index used the same low-bit type as `-ctk`. To restore a state saved that way, pass the old type, for example `-ctk q4_0 -ctkidx q4_0`.
-- **Issue #9 is still open.** These runs do not cover the long-session failure.
 - **Receipts:** All RTX 5090 numbers are in [v23_rc1_rtx5090_evidence.json](receipts/v23_rc1_rtx5090_evidence.json). For the RTX 3090, [v23_rc1_rtx3090_phase_pure_canary.json](receipts/v23_rc1_rtx3090_phase_pure_canary.json) covers the canary only. The RTX 3090 prefill and decode rates come from server logs that are not in this repository. Its microbenchmark, KL and hash results come from the run report and have no archived receipt.
 
 ---
@@ -390,10 +387,9 @@ Strata Compact measured 0.0669 mean KL against BF16 in [0.2.35](https://github.c
 
 ### Windows checks and credits
 
-We tested the #8 fix and tried to reproduce #9 on a Windows RTX 3090 at `2f2ac13`.
+We tested the #8 fix on a Windows RTX 3090 at `2f2ac13`:
 
 - #8. `/tokenize` returned HTTP 200 for three 100,000-character inputs and one 98,000-character input.
-- #9. With `-c 256000` allocated, a 43-token prompt generated 1,024 tokens at 80.93 tok/s with zero logged errors. Most of the context stayed empty. This does not cover the long-session failure, so #9 stays open.
 
 chonk.cpp builds on [llama.cpp](https://github.com/ggml-org/llama.cpp) by the ggml authors (MIT). Thanks to [lesterppo for the CPU portability warning in #11](https://github.com/V3sr/chonk.cpp/pull/11) and SampleGHUsername for [#8](https://github.com/V3sr/chonk.cpp/issues/8) and [#9](https://github.com/V3sr/chonk.cpp/issues/9).
 

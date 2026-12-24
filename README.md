@@ -1,6 +1,6 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals_v2/chonk_v2_hero_dark.svg"><img src="docs/visuals_v2/chonk_v2_hero_light.svg" alt="chonk.cpp v2.3 hero showing NemoChonk 95B on RTX 5090 (v2.0 baseline 2f2ac13): 218.5 cold / 623.4 warm decode tok/s and 733.5 tok/s aggregate at 32 requests"></picture>
 
-**chonk.cpp is a single-GPU MoE offloading engine.** It keeps hot experts in VRAM and streams the rest from system RAM or NVMe across an expanding MoE library, led by **NemoChonk 95B** (12 to 32 GB NVIDIA GPUs) plus **Qwen4-35B-A3B**, **Cascade-3**, **Ornith-1.5**, **GLM-4.7-Flash**, and day-1 **GLM-5.4** / **DeepSeek-V4.1-Flash**.
+**chonk.cpp is a single-GPU MoE offloading engine.** It keeps hot experts in VRAM and streams the rest from system RAM or NVMe across a modern MoE library, led by **NemoChonk 95B** (12 to 32 GB NVIDIA GPUs) plus **Qwen4-35B-A3B**, **Cascade-3**, **Ornith-1.5**, **GLM-4.7-Flash**, and day-1 support for **NemoChonk-Flash-422B**, **GLM-5.3-Flash**, **GLM-5.4**, **DeepSeek-V4.1-Flash**, **MiniMax-M3**, **Kimi-K3.1**, **Step-3.5**, and **Mistral-Large-4**.
 
 [Quickstart](#quickstart) | [What's New](#whats-new-in-v23) | [GPUs & Speed](#gpus--speed) | [Serving](#multi-user-serving--live-race) | [Quality](#quality--fidelity) | [Benchmarks](docs/BENCHMARKS.md) | [Clients](docs/CLIENTS.md) | [Qwen4](#qwen4-35b-a3b) | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/V3sr/chonk.cpp/blob/main/release_bundle/colab_g4_nemochonk_nano.ipynb)
 
@@ -48,49 +48,66 @@ python chonk_launch.py -m models/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf 
 ```
 When `GET /health` on port `8080` returns HTTP 200, the server is ready.
 
-<details><summary>Model downloads and SHA-256 checksums</summary>
+<details><summary>NemoChonk (95B-A7B hosted packs + Flash 422B day-1 support)</summary>
 
-| Model | File or source | Size | Use or mean KLD |
+| File | Size | SHA-256 | Notes / Mean KLD |
 | - | - | - | - |
-| NemoChonk | [`Q8_0-MXFP4`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf) | 53.38 GB | Speed tables. 0.00211 KLD vs BF16-MXFP4 |
-| NemoChonk | [`Q6_K-MXFP4`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf) | 52.19 GB | 0.00475 KLD vs BF16-MXFP4. 0.001809 KLD vs stock over 572 chunks |
-| NemoChonk | [`DualBank-H128-IQ3_S-im256`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf) | 42.38 GiB | 0.030447 KLD vs Q6_K-MXFP4. Set `CHONK_DUALBANK_ENABLE=1` |
-| NemoChonk | [`mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/blob/main/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf) | 1.80 GiB | Optional MTP draft |
-| NemoChonk | [ggml-org Q8_0 projector](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/blob/main/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf) | 1.83 GB | Vision |
-| Qwen4 | [Unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main) `UD-IQ4_XS`, `UD-Q4_K_M`, `Q8_0` | Varies | Speed tests used UD-IQ4_XS shard 1. [ggml-org](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/main) lists plain `Q4_K_M`. |
-| Qwen4 | [`Q5_K_M-F16p`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf) | 25.65 GiB | 0.037270 KLD vs Q8_0 (92.89% Top-1). Pair with the engram table below |
-| Qwen4 | [`Q6_K-F16p`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf) | 29.04 GiB | 0.028761 KLD vs Q8_0 (93.68% Top-1). Pair with the engram table below |
-| Qwen4 | [`dflash2-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/dflash2-Qwen4-35B-A3B-Q4_K_M.gguf) | 229 MiB | DFlash-2 draft for text |
-| Qwen4 | [`Qwen4-35B-A3B-engram-Q8_0.gguf_file`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/Qwen4-35B-A3B-engram-Q8_0.gguf_file) | 20.27 GiB | Host embedding table. **0.0000 PLE KLD**. Keep the extension. |
-| Qwen4 | [`mmproj-Qwen4-35B-A3B-Q8_0.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/mmproj-Qwen4-35B-A3B-Q8_0.gguf) | 586 MiB | Vision projector |
-| Qwen4 | [`adapters/qwen4_astra_wsp_v4.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/adapters/qwen4_astra_wsp_v4.gguf) | 489 KiB | LoRA adapter. **0.000205 KLD** over 16 chunks |
-| Cascade-3 30B | [`Q5_1-F16p`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf) | 24.65 GiB | 0.026284 KLD vs BF16 (93.48% Top-1) |
-| Cascade-3 30B | [`Q5_1-Q8_0-F16p`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf) | 28.92 GiB | 0.022101 KLD vs BF16 (93.63% Top-1) |
-| Cascade-3 30B | [`Q8_0`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/blob/main/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf) | 33.20 GiB | 0.017355 KLD vs BF16 (94.66% Top-1) |
-| Ornith-1.5 35B | [`Q4_K_M-Q8p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf) | 22.00 GiB | 0.043806 KLD vs BF16 (90.73% Top-1). Compact Q4_K_M pack (F16 SSM, Q8_0 attention, shared experts, embeddings and output, Q5_K down) |
-| Ornith-1.5 35B | [`Q4_K_M-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf) | 24.63 GiB | 0.039918 KLD vs BF16 (91.08% Top-1) |
-| Ornith-1.5 35B | [`Q5_K_M-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf) | 26.52 GiB | 0.028103 KLD vs BF16 (93.48% Top-1) |
-| Ornith-1.5 35B | [`Q6_K-F16p`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/blob/main/Ornith-1.5-35B-A3B-Q6_K-F16p.gguf) | 29.91 GiB | 0.023866 KLD vs BF16 (93.97% Top-1) |
-| GLM-4.7-Flash | [`Q8_0-BF16p`](https://huggingface.co/V3sr/GLM-4.7-Flash-chonk-GGUF/blob/main/GLM-4.7-Flash-Q8_0-BF16p.gguf) | 31.54 GiB | 0.018182 KLD vs BF16 (96.86% Top-1). Keeps MLA in native BF16. 3.4x lower KLD than stock Q8_0 |
+| [`NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf) | 53.38 GB (53,382,838,528 B) | `e79d2191f53f239f8e136d73a755d0cec24f28c12bf636005b4f5465d9cd474a` | Speed tables. 0.00211 KLD vs BF16-MXFP4 |
+| [`NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf) | 52.19 GB (52,189,010,176 B) | `f4a6c4bd3ba7295386db7d239c503aa6d2787b4f3acfbf7e5b8bb3540a64869f` | 0.00475 KLD vs BF16-MXFP4. 0.001809 KLD vs stock over 572 chunks |
+| [`NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf) | 42.38 GiB (45,505,748,960 B) | `37dded6c3c280cd4ae6461f665302ca32cd73d32e1aff729c108a921927870e4` | 0.030447 KLD vs Q6_K-MXFP4. Set `CHONK_DUALBANK_ENABLE=1` |
+| [`mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf) | 1.80 GiB (1,928,586,464 B) | `62d56f8c3599cdc8299c33f05ce162053ca425027100b1edefb8ef8080f9069e` | Optional MTP draft |
+| [ggml-org Q8_0 projector](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/blob/main/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf) | 1.83 GB | - | Vision projector |
 
-The Ornith `Q4_K_M-Q8p` and GLM-4.7-Flash files also run in stock `llama.cpp`.
+**Day-1 large variant:** `NemoChonk-Flash-422B` (`nemochonk` architecture) is auto-detected by `chonk` with automatic `-lm auto` and direct NVMe decode when the GGUF exceeds host RAM (`chonk serve MODEL.gguf`).
 
-| File | Bytes | SHA-256 | Use |
+</details>
+<details><summary>Qwen4-35B-A3B &amp; Ornith-1.5-35B-A3B (hosted packs + companions)</summary>
+
+| File | Size | SHA-256 | Notes / Mean KLD |
 | - | - | - | - |
-| [`NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf) | 53,382,838,528 | `e79d2191f53f239f8e136d73a755d0cec24f28c12bf636005b4f5465d9cd474a` | 0.00211 KLD vs BF16-MXFP4 |
-| [`NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4.gguf) | 52,189,010,176 | `f4a6c4bd3ba7295386db7d239c503aa6d2787b4f3acfbf7e5b8bb3540a64869f` | 0.00475 KLD vs BF16-MXFP4. 0.001809 KLD vs stock over 572 chunks |
-| [`NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/NemoChonk-Nano-95B-A7B-Q6K-F16p-DualBank-H128-IQ3_S-im256.gguf) | 45,505,748,960 | `37dded6c3c280cd4ae6461f665302ca32cd73d32e1aff729c108a921927870e4` | 42.38 GiB, 0.030447 KLD vs Q6_K-MXFP4 |
-| [`mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf`](https://huggingface.co/V3sr/NemoChonk-Nano-95B-A7B-chonk-GGUF/resolve/main/mtp-NemoChonk-Nano-Q3Kout-Q2Kexp.gguf) | 1,928,586,464 | `62d56f8c3599cdc8299c33f05ce162053ca425027100b1edefb8ef8080f9069e` | Optional MTP draft |
-| [`Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf) | 26,463,002,240 | `8f1e88dc3696e861f63d9589e26e23d286a6e19f8d65b92fce31e29b35f805dd` | 24.65 GiB, 0.026284 KLD vs BF16 |
-| [`Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf) | 31,052,816,000 | `2769eacd7e430524e23c2f74fd4e4c298dcaadd16b04a6e655e06e6b9d4e1cfc` | 28.92 GiB, 0.022101 KLD vs BF16 |
-| [`Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf) | 35,642,629,760 | `9e574f19900816a380ce462e424e0f38d9c48f570c396abcde708d82e34133a6` | 33.20 GiB, 0.017355 KLD vs BF16 |
-| [`Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/resolve/main/Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf) | 27,540,528,480 | `848531daae706062c9f9702ea60ad7a32aa3fe522ede7f1b967d3916ceaca0c8` | 25.65 GiB, 0.037270 KLD vs Q8_0 |
-| [`Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/resolve/main/Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf) | 31,180,854,624 | `ee8a480c99c15436e63d2d91f39f3590f4337028fcd2f7e5a9768752024a5b3e` | 29.04 GiB, 0.028761 KLD vs Q8_0 |
-| [`Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf) | 23,624,382,752 | `298a253b6ed3672f808ea463bab088f95be8349964d692697a1dfffc8db65ae9` | 22.00 GiB, 0.043806 KLD vs BF16 |
-| [`Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf) | 26,441,709,856 | `95fbbee26ebffe2bb5b1d730b6c6e71dcb6c0e0fbefdab4f3779c583d7c0c3bc` | 24.63 GiB, 0.039918 KLD vs BF16 |
-| [`Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf) | 28,480,141,600 | `4f3bd717988360f091a9aafdf71ec1a62503748ad9cba72d35b5ae1100f3748b` | 26.52 GiB, 0.028103 KLD vs BF16 |
-| [`Ornith-1.5-35B-A3B-Q6_K-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q6_K-F16p.gguf) | 32,116,603,168 | `74733f63f79e7ada3c33e0e766c583ed9b477a6265e24a330463864e2e91c1aa` | 29.91 GiB, 0.023866 KLD vs BF16 |
-| [`GLM-4.7-Flash-Q8_0-BF16p.gguf`](https://huggingface.co/V3sr/GLM-4.7-Flash-chonk-GGUF/resolve/main/GLM-4.7-Flash-Q8_0-BF16p.gguf) | 33,862,223,168 | `3030f56370431ba5806c6d348fa9b70d0ce458ee827a42c0506c809f42ee2289` | 31.54 GiB, 0.018182 KLD vs BF16 |
+| [`Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/resolve/main/Qwen4-35B-A3B-Q5_K_M-F16p-00001-of-00002.gguf) | 25.65 GiB (27,540,528,480 B) | `848531daae706062c9f9702ea60ad7a32aa3fe522ede7f1b967d3916ceaca0c8` | 0.037270 KLD vs Q8_0 (92.89% Top-1). Pair with engram table below |
+| [`Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/resolve/main/Qwen4-35B-A3B-Q6_K-F16p-00001-of-00002.gguf) | 29.04 GiB (31,180,854,624 B) | `ee8a480c99c15436e63d2d91f39f3590f4337028fcd2f7e5a9768752024a5b3e` | 0.028761 KLD vs Q8_0 (93.68% Top-1). Pair with engram table below |
+| [`Qwen4-35B-A3B-engram-Q8_0.gguf_file`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/Qwen4-35B-A3B-engram-Q8_0.gguf_file) | 20.27 GiB | - | Host embedding table. **0.0000 PLE KLD**. Keep the extension |
+| [`dflash2-Qwen4-35B-A3B-Q4_K_M.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/dflash2-Qwen4-35B-A3B-Q4_K_M.gguf) | 229 MiB | - | DFlash-2 draft for text |
+| [`mmproj-Qwen4-35B-A3B-Q8_0.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/mmproj-Qwen4-35B-A3B-Q8_0.gguf) | 586 MiB | - | Vision projector |
+| [`adapters/qwen4_astra_wsp_v4.gguf`](https://huggingface.co/V3sr/Qwen4-35B-A3B-chonk-GGUF/blob/main/adapters/qwen4_astra_wsp_v4.gguf) | 489 KiB | - | LoRA adapter. **0.000205 KLD** over 16 chunks |
+| [Unsloth Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main) / [ggml-org](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/main) | Varies | - | Speed tests used Unsloth `UD-IQ4_XS` shard 1; ggml-org lists plain `Q4_K_M` |
+| [`Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M-Q8p.gguf) | 22.00 GiB (23,624,382,752 B) | `298a253b6ed3672f808ea463bab088f95be8349964d692697a1dfffc8db65ae9` | 0.043806 KLD vs BF16 (90.73% Top-1). Also runs in stock `llama.cpp` |
+| [`Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q4_K_M-F16p.gguf) | 24.63 GiB (26,441,709,856 B) | `95fbbee26ebffe2bb5b1d730b6c6e71dcb6c0e0fbefdab4f3779c583d7c0c3bc` | 0.039918 KLD vs BF16 (91.08% Top-1) |
+| [`Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q5_K_M-F16p.gguf) | 26.52 GiB (28,480,141,600 B) | `4f3bd717988360f091a9aafdf71ec1a62503748ad9cba72d35b5ae1100f3748b` | 0.028103 KLD vs BF16 (93.48% Top-1) |
+| [`Ornith-1.5-35B-A3B-Q6_K-F16p.gguf`](https://huggingface.co/V3sr/Ornith-1.5-35B-A3B-chonk-GGUF/resolve/main/Ornith-1.5-35B-A3B-Q6_K-F16p.gguf) | 29.91 GiB (32,116,603,168 B) | `74733f63f79e7ada3c33e0e766c583ed9b477a6265e24a330463864e2e91c1aa` | 0.023866 KLD vs BF16 (93.97% Top-1) |
+
+</details>
+<details><summary>Cascade-3-30B-A3B (hosted packs)</summary>
+
+| File | Size | SHA-256 | Notes / Mean KLD |
+| - | - | - | - |
+| [`Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-F16p.gguf) | 24.65 GiB (26,463,002,240 B) | `8f1e88dc3696e861f63d9589e26e23d286a6e19f8d65b92fce31e29b35f805dd` | 0.026284 KLD vs BF16 (93.48% Top-1) |
+| [`Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q5_1-Q8_0-F16p.gguf) | 28.92 GiB (31,052,816,000 B) | `2769eacd7e430524e23c2f74fd4e4c298dcaadd16b04a6e655e06e6b9d4e1cfc` | 0.022101 KLD vs BF16 (93.63% Top-1) |
+| [`Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf`](https://huggingface.co/V3sr/Nemotron-Labs-Cascade-3-30B-A3B-chonk-GGUF/resolve/main/Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf) | 33.20 GiB (35,642,629,760 B) | `9e574f19900816a380ce462e424e0f38d9c48f570c396abcde708d82e34133a6` | 0.017355 KLD vs BF16 (94.66% Top-1) |
+
+</details>
+<details><summary>GLM family (GLM-4.7-Flash hosted pack + GLM-5.3-Flash &amp; GLM-5.4 day-1 support)</summary>
+
+| File / Model | Size / Arch | SHA-256 | Notes / Status |
+| - | - | - | - |
+| [`GLM-4.7-Flash-Q8_0-BF16p.gguf`](https://huggingface.co/V3sr/GLM-4.7-Flash-chonk-GGUF/resolve/main/GLM-4.7-Flash-Q8_0-BF16p.gguf) | 31.54 GiB (33,862,223,168 B) | `3030f56370431ba5806c6d348fa9b70d0ce458ee827a42c0506c809f42ee2289` | 0.018182 KLD vs BF16 (96.86% Top-1). Keeps MLA in native BF16. Also runs in stock `llama.cpp` |
+| `GLM-5.3-Flash` | `glm5-next` | Bring your own GGUF | Day-1 engine & launcher support (`chonk serve MODEL.gguf` or `chonk -hf OWNER/REPO:QUANT`) |
+| `GLM-5.4` | `glm-loop` | Bring your own GGUF | Day-1 engine & launcher support with loop-aware cache + direct NVMe decode. Benchmarks held for Q4 + v3.0 |
+
+</details>
+<details><summary>DeepSeek, MiniMax, Kimi, Step &amp; Mistral MoE families (day-1 launcher &amp; engine support)</summary>
+
+Bring any standard GGUF (`chonk serve MODEL.gguf` or `chonk -hf OWNER/REPO:QUANT`). On CUDA, `chonk` detects the GGUF architecture automatically and switches large >RAM models to `-lm auto` + direct NVMe expert decode.
+
+| Family / Model | GGUF Architecture | Status |
+| - | - | - |
+| DeepSeek-V4.1-Flash | `deepseek41` | Day-1 engine & launcher support; speed benchmarks pending |
+| MiniMax-M3 | `minimax-m3` | Day-1 engine & launcher support (`>RAM` auto NVMe decode); speed benchmarks pending |
+| Kimi-K3.1 | `kimi-k31` | Day-1 engine & launcher support (`>RAM` auto NVMe decode); speed benchmarks pending |
+| Step-3.5 | `step35` | Day-1 engine & launcher support (`>RAM` auto NVMe decode); speed benchmarks pending |
+| Mistral-Large-4 | `mistral-large4` | Day-1 engine & launcher support (`>RAM` auto NVMe decode); speed benchmarks pending |
+| Gemma-4-26B-A4B | `gemma4` | Compact MoE preset support; speed benchmarks pending |
 
 </details>
 <details><summary>Vision commands for NemoChonk and Qwen4</summary>
@@ -111,12 +128,10 @@ On a Windows RTX 3090, both servers returned HTTP 200. We checked status only an
 
 - **Launch.** `chonk run nemochonk` downloads the model and draft if needed, then starts the server. `chonk serve model.gguf` and `chonk -hf OWNER/REPO:QUANT` also default to `--preset auto`. Check your setup with `chonk doctor` and print [client settings](docs/CLIENTS.md) with `chonk clients openai`.
 - **Models.** Built-in packs cover NemoChonk 95B, Qwen4-35B-A3B, Cascade-3, Ornith-1.5 and GLM-4.7-Flash. On CUDA, the launcher uses GGUF metadata to estimate whether a model fits in VRAM.
-- **Day-1 support.** Added [engine and launcher support](docs/BENCHMARKS.md#day-1-glm-54-and-deepseek-v41-flash-support) for GLM-5.4 and DeepSeek-V4.1-Flash. GLM-5.4 can read missing experts directly from NVMe; its speed benchmarks await Q4 GGUFs and v3.0, and DeepSeek benchmarks are pending.
+- **Day-1 support.** Added [engine and launcher support](docs/BENCHMARKS.md#day-1-glm-54-and-deepseek-v41-flash-support) for GLM-5.4, GLM-5.3-Flash, NemoChonk-Flash-422B, DeepSeek-V4.1-Flash, MiniMax-M3, Kimi-K3.1, Step-3.5 and Mistral-Large-4. Large >RAM MoE models automatically switch to `-lm auto` and direct NVMe expert reads on CUDA; GLM-5.4 speed benchmarks await Q4 GGUFs and v3.0.
 - **NemoChonk prefill.** On RTX 5090, PP32K rose from 11,620 tok/s (v2.1 settings) to 13,355 with FP8 and 14,212 with opt-in FP4 (RTX 3090: 4,016 to 4,332 with BF16 GDP). Both used the opt-in full sweep on [v2.3-rc1](docs/BENCHMARKS.md#v23-prefill-and-serving-update-rtx-5090--rtx-3090); shipping defaults are not yet timed.
 - **Engine (`f1abcd2`).** Consolidated chonk code behind [six interfaces](docs/BENCHMARKS.md#what-changed-in-the-engine) (77 upstream files + 11 for the GLM-5.4 backport, zero-regression PP32K parity) and added `GET /chonk_stats` live counters.
 - **Qwen4.** With `llama-server -ctk` below 8 bits, the sparse index now defaults to `q8_0` (pass `-ctkidx` to restore older saved states).
-
-The long-session CUDA crash in [#9](https://github.com/V3sr/chonk.cpp/issues/9) remains open. We have not reproduced it.
 
 <details><summary>Earlier releases (v2.2, v2.1)</summary>
 

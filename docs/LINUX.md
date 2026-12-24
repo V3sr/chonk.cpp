@@ -102,16 +102,16 @@ On Windows the read hints use `PrefetchVirtualMemory` and bulk reads use unbuffe
 
 Run this mode without a draft model. Most of the decode time is the upload of missing experts to the GPU, at 6 to 7 GB/s on PCIe 3.0. Each draft token selects its own experts, and the server uploads the misses before it knows if the token is accepted. Without the draft, each pass uploads the experts of one token, and the VRAM of the draft goes to the MoE cache. The launcher prints a warning when `--disk-stream` and `--draft` come together.
 
-### GLM-5.4 and DeepSeek-V4.1-Flash
+### GLM-5.4, DeepSeek-V4.1-Flash and large MoE models
 
-`chonk_launch.py` recognizes both from the GGUF header (`glm-loop` and `deepseek41`). They need the v2.3.0 engine or later. Speed benchmarks for both models are not published in v2.3.0 (GLM-5.4 benchmarks are held for `Q4` GGUFs and `v3.0.0`). See [support status and limits](BENCHMARKS.md#day-1-glm-54-and-deepseek-v41-flash-support).
+`chonk_launch.py` recognizes GLM-5.4 (`glm-loop`), GLM-5.3-Flash (`glm5-next`), NemoChonk-Flash-422B (`nemochonk`), DeepSeek-V4.1-Flash (`deepseek41`), MiniMax-M3 (`minimax-m3`), Kimi-K3.1 (`kimi-k31`), Step-3.5 (`step35`) and Mistral-Large-4 (`mistral-large4`) from the GGUF header and filename. They need the v2.3.0 engine or later. Speed benchmarks for these models are not published in v2.3.0 (GLM-5.4 benchmarks are held for `Q4` GGUFs and `v3.0.0`). See [support status and limits](BENCHMARKS.md#day-1-glm-54-and-deepseek-v41-flash-support).
 
-- **GLM-5.4:** Uses the MoE cache on every GPU. If the model is over 0.75x the free RAM, the file is mapped (`-lm auto`) instead of copied. Over 1.2x, missing experts are read with direct I/O during decode, in reads of up to 4 MiB. GPUs up to 24 GB default to `-c 4096 -ub 512`. That context is too small for coding agents such as Claude Code, so pass a larger `-c` for those. With `--draft` it adds `--swa-full`.
-- **DeepSeek-V4.1-Flash:** Runs from VRAM if the estimated size fits, otherwise with the MoE cache.
+- **Large >RAM MoEs (`--nvme-direct-decode auto`):** Uses the MoE cache unless GGUF layout metadata proves the model fits in VRAM. On CUDA, if the model is over 0.75x the free RAM, the file is mapped (`-lm auto`) instead of copied. Over 1.2x, missing experts are read with direct I/O during decode, in reads of up to 4 MiB.
+- **GLM-5.4 (`glm-loop`):** Also defaults to `-c 4096 -ub 512` on GPUs up to 24 GB (pass a larger `-c` for coding agents such as Claude Code), maps the file when size or free RAM is unknown, and adds `--swa-full` with `--draft`.
 
 | Option (CUDA, v2.3.0 engine) | Effect |
 |---|---|
-| `--nvme-direct-decode auto\|on\|off` | Direct I/O for missing experts during decode. `auto` follows the GLM-5.4 rule above |
+| `--nvme-direct-decode auto\|on\|off` | Direct I/O for missing experts during decode. `auto` follows the large-MoE rule above |
 | `--nvme-threads N` | Reader threads for direct I/O, 1 to 32 |
 | `--nvme-qd N` | Reads in flight on Windows, 1 to 64. The default is 16. Linux reads with threads instead |
 | `--pin-budget-gib G` | Most host RAM to pin for experts with `-lm auto`. The engine still leaves 4 GiB free |
