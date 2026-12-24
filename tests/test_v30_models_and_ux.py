@@ -1,5 +1,6 @@
 """v3.0 launcher: GLM-5.4 (glm-loop), DeepSeek-V4.1-Flash (deepseek41), expert cache flags and helper scripts."""
 
+import os
 import re
 import subprocess
 import sys
@@ -17,6 +18,8 @@ GB = 10**9
 GIB = 1024**3
 GLM_BYTES = 185 * GB
 DIRECT = {"LLAMA_MOE_CACHE_DIRECT_IO": "1", "CHONK_NVME_DIRECT_DECODE": "1"}
+READS = {"CHONK_NVME_SLOT_MIB": "4", "CHONK_NVME_QD": "32"}
+NVME_KEYS = (*READS, "CHONK_NVME_IOCP")
 OFF_KNOBS = ("CHONK_ADAPTIVE_MTP_DP", "CHONK_LM_HEAD_2BIT_SCREEN", "CHONK_GDP3_V4", "CHONK_GDP_OVERLAP_V2")
 NEMO = Path("NemoChonk-Nano-95B-A7B-Q8_0-MXFP4.gguf")
 DEEPSEEK = {
@@ -28,7 +31,8 @@ DEEPSEEK = {
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for key in (*cl.PERF_ENV_VARS, *cl.SPEC_ENV_VARS, *DIRECT, "CUDA_VISIBLE_DEVICES", "CHONK_NVME_THREADS", "LLAMA_CHONK_EXPERT_SET"):
+    for key in (*cl.PERF_ENV_VARS, *cl.SPEC_ENV_VARS, *DIRECT, *NVME_KEYS, "CUDA_VISIBLE_DEVICES", "CHONK_NVME_THREADS",
+                "CHONK_PIN_BUDGET_GIB", "LLAMA_CHONK_EXPERT_SET"):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -50,6 +54,10 @@ def plan(model, gib=24, cap="8.6", ram_gb=None, os_name="linux", **kw):
 
 def direct_env(p):
     return {k: p.env[k] for k in DIRECT if k in p.env}
+
+
+def nvme_env(p):
+    return {k: p.env[k] for k in NVME_KEYS if k in p.env}
 
 
 def warnings(p):
@@ -177,6 +185,30 @@ def test_real_launch_reads_free_ram_and_printed_plan_does_not(glm, monkeypatch):
     assert not direct_env(cl._plan_from_args(args, None, plan_only=True))
 
 
+@pytest.mark.parametrize("preset", (None, "auto"))
+@pytest.mark.parametrize(("gib", "ubatch", "expected"), [
+    (24, None, ("512", "512")), (16, None, ("512", "512")), (12, None, ("512", "512")),
+    (24.5, None, ("4096", "4096")), (32, None, ("4096", "4096")),
+    (24, 2048, ("4096", "2048")), (24, 256, ("4096", "256")),  # an explicit -ub keeps the tier's -b
+])
+def test_glm_small_ubatch_up_to_24_gb(glm, preset, gib, ubatch, expected):
+    p = plan(glm, ram_gb=64, preset=preset, vram_gib=gib, ubatch=ubatch)
+    assert (value(p, "-b"), value(p, "-ub")) == expected
+    small = ubatch is None and gib <= 24
+    assert any("GLM-5.4 on a GPU with up to 24 GB" in n for n in p.notes) is small
+    if small:
+        assert not [w for w in cl.collect_launch_warnings(p, model=glm) if "-ub" in w]
+
+
+def test_glm_small_ubatch_never_raises_a_lower_tier_default(glm):
+    assert value(plan(glm, 8, preset="auto"), "-ub") == "256"
+
+
+def test_other_models_keep_the_24_gb_ubatch(tmp_path):
+    p = plan(write_gguf(tmp_path / "q.gguf", "qwen4exp"))
+    assert (value(p, "-b"), value(p, "-ub")) == ("4096", "4096")
+
+
 # ---------------------------------------------------------------- DeepSeek-V4.1-Flash
 
 
@@ -231,7 +263,8 @@ def cached(tmp_path, **kw):
 
 def test_flags_are_off_by_default(tmp_path):
     p = cached(tmp_path)
-    names = ("LLAMA_CHONK_EXPERT_SET", "CHONK_ROUTE_TRACE", "CHONK_NVME_THREADS", "CHONK_SUFFIX_PATTERNS", *DIRECT)
+    names = ("LLAMA_CHONK_EXPERT_SET", "CHONK_ROUTE_TRACE", "CHONK_NVME_THREADS", "CHONK_SUFFIX_PATTERNS", "CHONK_PIN_BUDGET_GIB",
+             *NVME_KEYS, *DIRECT)
     assert not [n for n in names if n in p.env]
 
 
@@ -241,12 +274,14 @@ def test_flags_reach_the_plan(tmp_path):
     args = cl.parse_args([
         "-m", str(write_gguf(tmp_path / "q.gguf", "qwen4exp")), "--vram-gib", "24", "--backend", "cuda", "--expert-set", str(ranks),
         "--route-trace", str(trace), "--nvme-direct-decode", "on", "--nvme-threads", "4", "--suffix-patterns",
+        "--nvme-qd", "16", "--pin-budget-gib", "12.5",
         "--draft", str(write_gguf(tmp_path / "mtp.gguf", "qwen4exp"))])
     env = cl._plan_from_args(args, None, plan_only=True).env
     os_name = "windows" if sys.platform == "win32" else "linux"
     assert env["LLAMA_CHONK_EXPERT_SET"] == cl._target_path(ranks, os_name)
     assert env["CHONK_ROUTE_TRACE"] == cl._target_path(trace, os_name)
     assert (env["CHONK_NVME_THREADS"], env["CHONK_SUFFIX_PATTERNS"]) == ("4", "1")
+    assert (env["CHONK_NVME_QD"], env["CHONK_PIN_BUDGET_GIB"]) == ("16", "12.5")
     assert {k: env[k] for k in DIRECT} == DIRECT
 
 
@@ -260,9 +295,10 @@ def test_expert_set_and_route_trace_notes(tmp_path):
 
 def test_cache_flags_have_no_effect_when_resident(deepseek, tmp_path):
     p = plan(deepseek(40), 96, "12.0", expert_set=tmp_path / "e", route_trace=tmp_path / "t",
-             nvme_direct_decode="on", nvme_threads=2)
-    assert p.profile.resident_vram and len(warnings(p)) == 2
-    assert not {"LLAMA_CHONK_EXPERT_SET", "CHONK_ROUTE_TRACE", "CHONK_NVME_THREADS", *DIRECT} & set(p.env)
+             nvme_direct_decode="on", nvme_threads=2, nvme_qd=8, pin_budget_gib=16)
+    assert p.profile.resident_vram and len(warnings(p)) == 3
+    assert not {"LLAMA_CHONK_EXPERT_SET", "CHONK_ROUTE_TRACE", "CHONK_NVME_THREADS", "CHONK_PIN_BUDGET_GIB",
+                *NVME_KEYS, *DIRECT} & set(p.env)
 
 
 def test_nvme_direct_decode_modes(glm, tmp_path):
@@ -282,6 +318,73 @@ def test_nvme_direct_decode_modes(glm, tmp_path):
 def test_nvme_threads_range(tmp_path, threads):
     with pytest.raises(cl.LaunchConfigError, match=r"1\.\.32"):
         cached(tmp_path, nvme_threads=threads)
+
+
+@pytest.mark.parametrize(("os_name", "iocp"), [("linux", {}), ("windows", {"CHONK_NVME_IOCP": "1"})])
+def test_direct_decode_sets_the_read_defaults(glm, tmp_path, os_name, iocp):
+    assert nvme_env(plan(glm, ram_gb=64, os_name=os_name)) == {**READS, **iocp}
+    assert nvme_env(cached(tmp_path, os_name=os_name, nvme_direct_decode="on")) == {**READS, **iocp}
+    # Nothing to tune when decode does not read from the disk.
+    for p in (plan(glm, ram_gb=256, os_name=os_name), plan(glm, ram_gb=64, os_name=os_name, nvme_direct_decode="off"),
+              plan(glm, ram_gb=64, os_name=os_name, pin_experts=True)):
+        assert not nvme_env(p)
+
+
+@pytest.mark.parametrize("mode", ("auto", "on"))
+@pytest.mark.parametrize(("key", "val"), [("CHONK_NVME_IOCP", "0"), ("CHONK_NVME_QD", "8"), ("CHONK_NVME_SLOT_MIB", "2")])
+def test_read_defaults_keep_values_from_the_shell(glm, monkeypatch, mode, key, val):
+    monkeypatch.setenv(key, val)
+    p = plan(glm, ram_gb=64, os_name="windows", nvme_direct_decode=mode)
+    assert nvme_env(p) == {k: v for k, v in {**READS, "CHONK_NVME_IOCP": "1"}.items() if k != key}
+    assert cl._child_env(p)[key] == val
+
+
+@pytest.mark.parametrize(("shell", "on"), [
+    ({"CHONK_NVME_DIRECT_DECODE": "1"}, True), ({"CHONK_NVME_DIRECT_DECODE": "0"}, False), ({"LLAMA_MOE_CACHE_DIRECT_IO": "0"}, False),
+])
+def test_read_defaults_follow_direct_decode_from_the_shell(glm, monkeypatch, shell, on):
+    for key, val in shell.items():
+        monkeypatch.setenv(key, val)
+    assert bool(nvme_env(plan(glm, ram_gb=64, os_name="windows"))) is on
+
+
+def test_nvme_qd_flag_wins_over_the_default_and_the_shell(glm, monkeypatch):
+    monkeypatch.setenv("CHONK_NVME_QD", "8")
+    p = plan(glm, ram_gb=64, os_name="windows", nvme_qd=64)
+    assert cl._child_env(p)["CHONK_NVME_QD"] == "64" and not warnings(p)
+
+
+def test_nvme_options_name_the_reader_that_ignores_them(glm, monkeypatch):
+    def ignored(os_name, **kw):
+        found = warnings(plan(glm, ram_gb=64, os_name=os_name, **kw))
+        return [flag for flag in ("--nvme-qd", "--nvme-threads") if any(n.startswith(f"warning: {flag} has") for n in found)]
+
+    both = {"nvme_qd": 16, "nvme_threads": 4}
+    assert ignored("linux", **both) == ["--nvme-qd"] and ignored("windows", **both) == ["--nvme-threads"]
+    monkeypatch.setenv("CHONK_NVME_IOCP", "0")
+    assert ignored("windows", **both) == ["--nvme-qd"]
+
+
+@pytest.mark.parametrize("depth", (0, -1, 65))
+def test_nvme_qd_range(tmp_path, depth):
+    with pytest.raises(cl.LaunchConfigError, match=r"--nvme-qd must be in 1\.\.64"):
+        cached(tmp_path, nvme_qd=depth)
+    assert [cached(tmp_path, nvme_qd=n).env["CHONK_NVME_QD"] for n in (1, 64)] == ["1", "64"]
+
+
+@pytest.mark.parametrize("gib", (0, -1, float("nan"), float("inf")))
+def test_pin_budget_range(glm, gib):
+    with pytest.raises(cl.LaunchConfigError, match="--pin-budget-gib must be > 0"):
+        plan(glm, pin_budget_gib=gib)
+
+
+def test_pin_budget_needs_a_mapped_file(glm, tmp_path):
+    p = plan(glm, ram_gb=64, pin_budget_gib=48)
+    assert p.env["CHONK_PIN_BUDGET_GIB"] == "48" and not warnings(p)
+    assert any("no effect with -lm none" in n for n in warnings(cached(tmp_path, pin_budget_gib=48)))
+    for kw in ({"pin_budget_gib": 48}, {"nvme_qd": 8}):
+        with pytest.raises(cl.LaunchConfigError, match="needs --backend cuda"):
+            cached(tmp_path, backend="vulkan", vram_gib=24, **kw)
 
 
 @pytest.mark.parametrize(("kw", "on"), [
@@ -311,6 +414,18 @@ def test_blackwell_defaults(cap, gib, tensor_core):
     assert env["CHONK_SM120A_MXFP4_TC"] == tensor_core
     assert {env[k] for k in ("CHONK_GDP3_V3", "CHONK_GDP_CONV_FUSE_V2", "CHONK_SWEEP_SHARED_OVERLAP")} == {"1"}
     assert {env[k] for k in ("CHONK_SM120A_MXFP4_TC_FP4", "CHONK_SWEEP_FULL_TAIL", *OFF_KNOBS)} == {"0"}
+
+
+# ---------------------------------------------------------------- standalone test modules
+
+
+def test_v23_module_collects_without_the_repo_root_on_the_path():
+    """`python -m pytest` adds the working directory to sys.path. A plain `pytest` does not, so run from tests/."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--collect-only", "-p", "no:cacheprovider", "test_v23_residency_and_ux.py"],
+        cwd=ROOT / "tests", env=env, capture_output=True, text=True, check=False)
+    assert out.returncode == 0, out.stdout + out.stderr
 
 
 # ---------------------------------------------------------------- helper scripts

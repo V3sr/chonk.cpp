@@ -105,13 +105,15 @@ Run this mode without a draft model. Most of the decode time is the upload of mi
 
 `chonk_launch.py` recognizes both from the GGUF header (`glm-loop` and `deepseek41`). They need a v3.0 engine. There are no speed measurements for GLM-5.4 yet.
 
-- **GLM-5.4:** Uses the MoE cache on every GPU. If the model is over 0.75x the free RAM, the file is mapped (`-lm auto`) instead of copied. Over 1.2x, missing experts are read with direct I/O during decode. With `--draft` it adds `--swa-full`.
+- **GLM-5.4:** Uses the MoE cache on every GPU. If the model is over 0.75x the free RAM, the file is mapped (`-lm auto`) instead of copied. Over 1.2x, missing experts are read with direct I/O during decode, in reads of up to 4 MiB. GPUs up to 24 GB default to `-ub 512`. With `--draft` it adds `--swa-full`.
 - **DeepSeek-V4.1-Flash:** Runs from VRAM if the estimated size fits, otherwise with the MoE cache.
 
 | Option (CUDA, v3.0 engine) | Effect |
 |---|---|
 | `--nvme-direct-decode auto\|on\|off` | Direct I/O for missing experts during decode. `auto` follows the GLM-5.4 rule above |
 | `--nvme-threads N` | Reader threads for direct I/O, 1 to 32 |
+| `--nvme-qd N` | Reads in flight on Windows, 1 to 64. The default is 32. Linux reads with threads instead |
+| `--pin-budget-gib G` | Most host RAM to pin for experts with `-lm auto`. The engine still leaves 4 GiB free |
 | `--expert-set PATH` | Fills the MoE cache at the start from a ranking of experts |
 | `--route-trace PATH` | Records the selected experts for `scripts/analyze_glm54_trace.py`. Slower, so leave it off for speed benchmarks |
 | `--suffix-patterns` | Extends MTP drafts with repeated patterns. Needs `--draft`, `-np 1` and `--temp 0` |

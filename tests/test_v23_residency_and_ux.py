@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-import chonk_launch as cl
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import chonk_launch as cl  # noqa: E402
+
 MIB = 1024 * 1024
 TIERS = {"8": 8192, "10": 10240, "12": 12288, "16": 16384, "24": 24576, "32": 32768, "48": 49152, "96": 98304}
 

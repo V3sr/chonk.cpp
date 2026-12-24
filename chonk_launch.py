@@ -88,8 +88,14 @@ RESIDENT_UBATCH_LADDER: tuple[int, ...] = (4096, 2048, 1024)
 # pinned memory. Above the second one most reads come from the disk, so decode uses direct I/O.
 GLM_LOOP_PIN_MAX_RAM_SHARE = 0.75
 GLM_LOOP_NVME_MIN_RAM_SHARE = 1.2
-# Range of CHONK_NVME_THREADS in the engine.
+# Ranges of CHONK_NVME_THREADS and CHONK_NVME_QD in the engine.
 NVME_THREADS_MAX = 32
+NVME_QD_MAX = 64
+# Set together with direct decode. GLM-5.4 experts are 1.7 to 1.9 MiB, so two neighbors fit in one 4 MiB read.
+NVME_DECODE_DEFAULTS: dict[str, str] = {"CHONK_NVME_SLOT_MIB": "4", "CHONK_NVME_QD": "32"}
+# Compute buffers grow with -ub. On cards up to this size GLM-5.4 needs that VRAM for its KV cache and experts.
+GLM_LOOP_SMALL_VRAM_GIB = 24
+GLM_LOOP_SMALL_VRAM_UBATCH = 512
 
 # Values for --spec-type, as the engine names them (common/speculative.cpp).
 SPEC_TYPES: tuple[str, ...] = (
@@ -1832,16 +1838,22 @@ def pick_glm_loop_memory(model_bytes: int | None, available_bytes: int | None) -
 
 def plan_nvme(
     mode: str, profile: TierProfile, *, stream: bool, pin_experts: bool = False, threads: int | None = None,
+    queue_depth: int | None = None,
 ) -> tuple[dict[str, str], list[str]]:
-    """Env and notes for --nvme-direct-decode and --nvme-threads. ``stream`` is what auto follows.
+    """Env and notes for --nvme-direct-decode, --nvme-threads and --nvme-qd. ``stream`` is what auto follows.
 
     The engine needs LLAMA_MOE_CACHE_DIRECT_IO=1 and mapped experts for CHONK_NVME_DIRECT_DECODE=1 to have an effect.
+    On Windows it reads through a completion port (CHONK_NVME_IOCP), which uses the queue depth instead of threads.
     """
     if mode not in NVME_DIRECT_DECODE_MODES:
         raise LaunchConfigError(f"unsupported --nvme-direct-decode '{mode}'; expected {'|'.join(NVME_DIRECT_DECODE_MODES)}")
     if threads is not None and not 1 <= threads <= NVME_THREADS_MAX:
         raise LaunchConfigError(f"--nvme-threads must be in 1..{NVME_THREADS_MAX}, got {threads}")
-    requested = [name for name, on in (("--nvme-direct-decode on", mode == "on"), ("--nvme-threads", threads is not None)) if on]
+    if queue_depth is not None and not 1 <= queue_depth <= NVME_QD_MAX:
+        raise LaunchConfigError(f"--nvme-qd must be in 1..{NVME_QD_MAX}, got {queue_depth}")
+    requested = [name for name, on in (
+        ("--nvme-direct-decode on", mode == "on"), ("--nvme-threads", threads is not None), ("--nvme-qd", queue_depth is not None),
+    ) if on]
     if requested and profile.backend != "cuda":
         raise LaunchConfigError(f"{' and '.join(requested)} needs --backend cuda")
     if requested and (profile.resident_vram or pin_experts):
@@ -1851,18 +1863,51 @@ def plan_nvme(
     notes: list[str] = []
     if threads is not None:
         env["CHONK_NVME_THREADS"] = str(threads)
+    if queue_depth is not None:
+        env["CHONK_NVME_QD"] = str(queue_depth)
+    direct_decode = False
     if mode == "off":
         env["CHONK_NVME_DIRECT_DECODE"] = "0"
     elif mode == "on":
         env.update({"LLAMA_MOE_CACHE_DIRECT_IO": "1", "CHONK_NVME_DIRECT_DECODE": "1"})
+        direct_decode = True
     elif stream and os.environ.get("LLAMA_MOE_CACHE_DIRECT_IO", "").strip() != "0":
         # A value from the user's shell wins over auto. Without the reader, direct decode has no effect.
         env.update({
             key: "1" for key in ("LLAMA_MOE_CACHE_DIRECT_IO", "CHONK_NVME_DIRECT_DECODE") if not os.environ.get(key)
         })
+        direct_decode = "CHONK_NVME_DIRECT_DECODE" in env or os.environ["CHONK_NVME_DIRECT_DECODE"].strip() == "1"
+    if direct_decode:
+        defaults = {**NVME_DECODE_DEFAULTS, **({"CHONK_NVME_IOCP": "1"} if profile.os_name == "windows" else {})}
+        env.update({key: val for key, val in defaults.items() if key not in env and not os.environ.get(key)})
+    iocp = profile.os_name == "windows" and (
+        env.get("CHONK_NVME_IOCP") or os.environ.get("CHONK_NVME_IOCP", "").strip() or "0") != "0"
+    if queue_depth is not None and not iocp:
+        notes.append("warning: --nvme-qd has no effect here, because only the Windows completion port reader (CHONK_NVME_IOCP=1) uses it")
+    if threads is not None and iocp:
+        notes.append(
+            "warning: --nvme-threads has no effect here, because the Windows completion port reader has no threads. "
+            "Use --nvme-qd, or set CHONK_NVME_IOCP=0 to read with threads."
+        )
     if env.get("CHONK_NVME_DIRECT_DECODE") == "1":
         notes.append("[chonk] decode reads missing experts from the disk with direct I/O. Needs a v3.0 engine, older ones ignore it.")
     return env, notes
+
+
+def plan_pin_budget(gib: float | None, profile: TierProfile, load_mode: str) -> tuple[dict[str, str], list[str]]:
+    """Env and notes for --pin-budget-gib. The engine only pins the experts of a file in place with -lm auto."""
+    if gib is None:
+        return {}, []
+    if not math.isfinite(gib) or gib <= 0:
+        raise LaunchConfigError(f"--pin-budget-gib must be > 0, got {gib}")
+    if profile.backend != "cuda":
+        raise LaunchConfigError("--pin-budget-gib needs --backend cuda")
+    if profile.resident_vram:
+        return {}, ["warning: --pin-budget-gib has no effect, because all weights are resident in VRAM"]
+    notes = ["[chonk] --pin-budget-gib needs a v3.0 engine, older ones ignore it. The engine still leaves 4 GiB of RAM free."]
+    if load_mode != "auto":
+        notes = [f"warning: --pin-budget-gib has no effect with -lm {load_mode}, only with -lm auto"]
+    return {"CHONK_PIN_BUDGET_GIB": f"{gib:g}"}, notes
 
 
 def plan_v30_opt_ins(
@@ -2341,6 +2386,8 @@ def create_launch_plan(
     route_trace: Path | None = None,
     nvme_direct_decode: str = "auto",
     nvme_threads: int | None = None,
+    nvme_qd: int | None = None,
+    pin_budget_gib: float | None = None,
     suffix_patterns: bool = False,
 ) -> LaunchPlan:
     os_name = detect_os(os_override)
@@ -2407,6 +2454,16 @@ def create_launch_plan(
         small_tiers=preset is not None,
     )
     notes: list[str] = []
+    if (
+        eff_family == "glm-loop" and eff_backend == "cuda" and ubatch is None
+        and gpu.vram_mib <= GLM_LOOP_SMALL_VRAM_GIB * 1024
+    ):
+        size = min(profile.default_ubatch, GLM_LOOP_SMALL_VRAM_UBATCH)
+        profile = replace(profile, default_ubatch=size, default_batch=GLM_LOOP_SMALL_VRAM_UBATCH)
+        notes.append(
+            f"[chonk] -ub {size}: GLM-5.4 on a GPU with up to {GLM_LOOP_SMALL_VRAM_GIB} GB keeps its compute buffer small, "
+            "which leaves more VRAM for experts. Pass -ub to change it."
+        )
     if draft is not None:
         dflash = detect_dflash_header(read_gguf_layout(draft))
         if spec_type is None and dflash is not None:
@@ -2505,10 +2562,12 @@ def create_launch_plan(
             "--disk-stream and --pin-experts need experts in host RAM; add --force-cmoe when all weights are resident in VRAM"
         )
     nvme_env, nvme_notes = plan_nvme(
-        nvme_direct_decode, profile, stream=nvme_stream, pin_experts=pin_experts, threads=nvme_threads)
+        nvme_direct_decode, profile, stream=nvme_stream, pin_experts=pin_experts, threads=nvme_threads,
+        queue_depth=nvme_qd)
     load_mode = "mmap" if disk_stream or pin_experts else glm_load_mode
     if load_mode == "none" and nvme_env.get("CHONK_NVME_DIRECT_DECODE") == "1":
         load_mode = "auto"  # direct I/O only reads experts of a mapped file
+    pin_env, pin_notes = plan_pin_budget(pin_budget_gib, profile, load_mode)
     if load_mode == "auto":
         notes.append("[chonk] -lm auto: the model file is mapped, so its experts do not have to fit in RAM")
     swa_full = eff_family == "glm-loop" and draft is not None
@@ -2592,8 +2651,8 @@ def create_launch_plan(
     v30_env, v30_notes = plan_v30_opt_ins(
         profile, temp=temp, has_draft=draft is not None, expert_set=expert_set, route_trace=route_trace,
         suffix_patterns=suffix_patterns)
-    env.update({**nvme_env, **v30_env})
-    notes.extend([*nvme_notes, *v30_notes])
+    env.update({**nvme_env, **pin_env, **v30_env})
+    notes.extend([*nvme_notes, *pin_notes, *v30_notes])
     cpu_share = os.environ.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
     if (
         "CHONK_HETERO_MOE" in opt_in_env and cpu_share not in (None, "", "0", "0.0", "0.00")
@@ -3576,7 +3635,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("-c", "--ctx", type=int, default=None, help="Context size override")
     p.add_argument("-ub", "--ubatch", type=int, default=None, help="Physical micro-batch size override (-ub). "
-                   "Default: tier value, capped at 1024 from 128K context and 512 from 512K")
+                   "Default: tier value, capped at 1024 from 128K context and 512 from 512K. 512 for GLM-5.4 on GPUs up to 24 GB")
     p.add_argument(
         "-t", "--threads", type=int, default=None,
         help="CPU threads for -t/-tb (default: physical cores available to this process)",
@@ -3613,6 +3672,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    "Default: auto")
     p.add_argument("--nvme-threads", type=int, default=None, metavar="N",
                    help=f"Reader threads for direct I/O (1..{NVME_THREADS_MAX}). Needs a v3.0 engine. Default: engine default (8)")
+    p.add_argument("--nvme-qd", type=int, default=None, metavar="N",
+                   help=f"Direct I/O reads in flight with the Windows completion port reader (1..{NVME_QD_MAX}). Needs a v3.0 engine. "
+                   "Default: 32")
+    p.add_argument("--pin-budget-gib", type=float, default=None, metavar="G",
+                   help="Most host RAM in GiB that the engine may pin for experts with -lm auto. It still leaves 4 GiB free. Needs a "
+                   "v3.0 engine. Default: half of the RAM minus 4 GiB")
     p.add_argument("--suffix-patterns", action="store_true",
                    help="Opt in to extending MTP drafts with repeated cycles and counted numbers (needs --draft, -np 1 and --temp 0). "
                    "Needs a v3.0 engine. Default: off")
@@ -3768,6 +3833,8 @@ def _plan_from_args(args: argparse.Namespace, hub: HubModel | None, *, plan_only
         route_trace=args.route_trace,
         nvme_direct_decode=args.nvme_direct_decode,
         nvme_threads=args.nvme_threads,
+        nvme_qd=args.nvme_qd,
+        pin_budget_gib=args.pin_budget_gib,
         suffix_patterns=args.suffix_patterns,
     )
     return plan if hub is None else hub.finish_plan(plan)
