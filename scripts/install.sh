@@ -10,7 +10,7 @@ VERSION="${CHONK_VERSION:-latest}"
 BACKEND="${CHONK_BACKEND:-auto}"
 INSTALL_DIR="${CHONK_INSTALL_DIR:-${HOME}/.local/share/chonk}"
 BIN_LINK_DIR="${CHONK_BIN_DIR:-${HOME}/.local/bin}"
-GPU_VRAM_GIB="${CHONK_VRAM_GIB:-}"
+GPU_VRAM_GIB="unknown"
 GPU_NAME="unknown"
 PY_BIN="${PYTHON_BIN:-python3}"
 DRY_RUN=0
@@ -27,7 +27,6 @@ Options:
   --install-dir PATH           Install root (default: ~/.local/share/chonk)
   --bin-dir PATH               CLI shim directory (default: ~/.local/bin)
   --repo OWNER/REPO            GitHub repository (default: V3sr/chonk.cpp)
-  --vram-gib GIB               Optional VRAM override in GiB for display/hints
   --dry-run                    Show resolved URLs, backend, and commands without downloading
   --check-only                 Check this machine (OS, tools, Python, GPU) without downloading
   -h, --help                   Show help
@@ -88,7 +87,7 @@ detect_hardware() {
       mib="$(printf '%s' "${smi_out##*,}" | tr -d '[:space:]')"
       case "${mib}" in
         ''|*[!0-9.]*) ;;
-        *) GPU_VRAM_GIB="${GPU_VRAM_GIB:-$(awk -v m="${mib}" 'BEGIN { printf "%.1f", m / 1024.0 }')}" ;;
+        *) GPU_VRAM_GIB="$(awk -v m="${mib}" 'BEGIN { printf "%.1f", m / 1024.0 }')" ;;
       esac
       BACKEND="cuda"
       return 0
@@ -164,7 +163,7 @@ rollback_install() {
 main() {
   while [ $# -gt 0 ]; do
     case "$1" in
-      --backend|--version|--install-dir|--bin-dir|--repo|--vram-gib)
+      --backend|--version|--install-dir|--bin-dir|--repo)
         [ $# -ge 2 ] || fail "$1 requires a value" 2
         case "$1" in
           --backend) BACKEND="$2" ;;
@@ -172,7 +171,6 @@ main() {
           --install-dir) INSTALL_DIR="$2" ;;
           --bin-dir) BIN_LINK_DIR="$2" ;;
           --repo) REPO="$2" ;;
-          --vram-gib) GPU_VRAM_GIB="$2" ;;
         esac
         shift 2 ;;
       --dry-run) DRY_RUN=1; shift ;;
@@ -214,7 +212,7 @@ main() {
 
   if [ "${DRY_RUN}" -eq 1 ]; then
     echo "[dry-run] repo=${REPO} version=${VERSION}"
-    echo "[dry-run] backend=${BACKEND} gpu='${GPU_NAME}' vram_gib=${GPU_VRAM_GIB:-unknown}"
+    echo "[dry-run] backend=${BACKEND} gpu='${GPU_NAME}'"
     echo "[dry-run] sha256sums_url=${SUMS_URL}"
     echo "[dry-run] asset_pattern=chonk-*-${TARGET_SUFFIX}"
     echo "[dry-run] install_dir=${INSTALL_DIR}"
@@ -228,7 +226,7 @@ main() {
 
   if [ "${CHECK_ONLY}" -eq 1 ]; then
     echo "[check] os=${OS_NAME} arch=${OS_ARCH} python=${PY_BIN}"
-    echo "[check] backend=${BACKEND} gpu='${GPU_NAME}' vram_gib=${GPU_VRAM_GIB:-unknown}"
+    echo "[check] backend=${BACKEND} gpu='${GPU_NAME}' vram_gib=${GPU_VRAM_GIB}"
     echo "[check] install_dir=${INSTALL_DIR}"
     echo "Ready to install. Nothing was downloaded or changed."
     exit 0
@@ -300,20 +298,9 @@ main() {
   cat > "${SHIM_TMP}" <<EOF
 #!/bin/sh
 INSTALL_DIR=$(shell_quote "${INSTALL_DIR}")
-DEFAULT_BACKEND="${BACKEND}"
 LD_LIBRARY_PATH="\${INSTALL_DIR}/bin\${LD_LIBRARY_PATH:+:\${LD_LIBRARY_PATH}}"
 export LD_LIBRARY_PATH
-HAS_BACKEND=0
-for arg in "\$@"; do
-  case "\${arg}" in --backend|--backend=*) HAS_BACKEND=1; break ;; esac
-done
-if [ "\${HAS_BACKEND}" -eq 0 ]; then
-  if [ "\${DEFAULT_BACKEND}" = "vulkan" ]; then
-    export LLAMA_NEMOCHONK_GDP3=0
-  fi
-  set -- --backend "\${DEFAULT_BACKEND}" "\$@"
-fi
-exec $(shell_quote "${PY_BIN}") -B "\${INSTALL_DIR}/chonk_launch.py" --bin-dir "\${INSTALL_DIR}/bin" "\$@"
+exec $(shell_quote "${PY_BIN}") -B "\${INSTALL_DIR}/chonk_launch.py" --bin-dir "\${INSTALL_DIR}/bin" --backend ${BACKEND} "\$@"
 EOF
   chmod +x "${SHIM_TMP}"
 
@@ -327,7 +314,7 @@ EOF
   rm -rf -- "${BACKUP_DIR}"
 
   echo ""
-  echo "Installed chonk.cpp (${BACKEND}, GPU: ${GPU_NAME}, ${GPU_VRAM_GIB:-unknown} GiB) to ${INSTALL_DIR}"
+  echo "Installed chonk.cpp (${BACKEND}, GPU: ${GPU_NAME}, ${GPU_VRAM_GIB} GiB) to ${INSTALL_DIR}"
   echo "CLI shim installed at ${SHIM_PATH}"
   case ":${PATH}:" in
     *":${BIN_LINK_DIR}:"*) ;;

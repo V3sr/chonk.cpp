@@ -106,7 +106,7 @@ def test_preset_matrix(tmp_path, tier, variant, preset):
         # MOE_PREFETCH=0 is the documented off switch, every other NemoChonk setting must be absent.
         assert not NEMOCHONK_ONLY & set(p.env)
         assert not [k for k in p.env if k.startswith("CHONK_")]
-        assert p.env["LLAMA_NEMOCHONK_MOE_PREFETCH"] == "0"
+        assert p.env["LLAMA_CHONK_MOE_PREFETCH"] == "0"
 
     # v2.2 opt-ins stay off.
     assert "--moe-cache-bias" not in p.cmd
@@ -359,7 +359,7 @@ def test_gpu_sparse_down_keeps_the_prefetch_default(tier):
         env = plan("NemoChonk-95B.gguf", **kw).env
         assert (env.get("CHONK_GPU_SPARSE_DOWN") == "1") is (mode in ("gpu", "both"))
         prefetch = "0" if ludicrous else "1"
-        assert (env["LLAMA_CHONK_MOE_PREFETCH"], env["LLAMA_NEMOCHONK_MOE_PREFETCH"]) == (prefetch, prefetch)
+        assert env["LLAMA_CHONK_MOE_PREFETCH"] == prefetch
 
 
 @pytest.mark.parametrize("mode", ("cpu", "both"))

@@ -455,6 +455,12 @@ def test_install_sh_end_to_end(linux_box):
     out = subprocess.run([str(shim), "run", "nemochonk", "--dry-run"], env=env, capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stderr
     assert "NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf" in out.stdout and ".local/share/chonk/bin/llama-server" in out.stdout
+    # The shim passes its backend first, so the one that the user types wins. The launcher sets the Vulkan env.
+    out = subprocess.run([str(shim), "-m", "nemochonk.gguf", "--backend", "vulkan", "--dry-run", "--json"], env=env,
+                         capture_output=True, text=True, check=False)
+    assert out.returncode == 0, out.stderr
+    plan = json.loads(out.stdout)
+    assert plan["backend"] == "vulkan" and plan["env"]["LLAMA_NEMOCHONK_GDP3"] == "0"
 
 
 @linux_only

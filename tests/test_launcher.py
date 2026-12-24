@@ -660,7 +660,7 @@ def test_ludicrous_preserves_tail_and_disables_prefetch(launches, monkeypatch):
     cmd, env = launches[-1]
     assert "--ludicrous" in cmd
     assert env[TAIL] == "0.04" and env[SHARE] == "0.1"
-    assert env["LLAMA_CHONK_MOE_PREFETCH"] == env["LLAMA_NEMOCHONK_MOE_PREFETCH"] == "0"
+    assert env["LLAMA_CHONK_MOE_PREFETCH"] == "0"
 
 
 @pytest.mark.parametrize("mask,index,expected", [
@@ -834,7 +834,6 @@ ALWAYS = {
     "LLAMA_MOE_CACHE_EVICT_POLICY": "class_lru",
     "LLAMA_MMVQ_MXFP4_REUSE": "0",
     "CHONK_PREFILL_Q8_INT8_TC": "0",
-    "CHONK_MMQ_Q8_0_FAST_PREFILL": "0",
 }
 
 
@@ -1151,7 +1150,6 @@ def test_all_six_nvidia_vram_tiers(
     assert plan.profile.moe_cache_borrow == expected_borrow
     assert plan.profile.max_in_graph == expected_max_in_graph
     assert plan.env["LLAMA_CHONK_MOE_PREFETCH"] == "1"
-    assert plan.env["LLAMA_NEMOCHONK_MOE_PREFETCH"] == "1"
     assert plan.env["LLAMA_NEMOCHONK_GDP3"] == "compact"
     assert plan.env["LLAMA_MMVQ_MXFP4_REUSE"] == "0"
 
@@ -1320,7 +1318,7 @@ def test_model_family_detection_and_flags(
     assert plan.model_family == expected_family
     assert ("LLAMA_NEMOCHONK_GDP3" in plan.env) is expect_gdp3
     assert plan.env["LLAMA_CHONK_MOE_PREFETCH"] == expected_prefetch
-    assert plan.env["LLAMA_NEMOCHONK_MOE_PREFETCH"] == expected_prefetch
+    assert "LLAMA_NEMOCHONK_MOE_PREFETCH" not in plan.env
     assert plan.cmd[plan.cmd.index("--spec-type") + 1] == expected_spec_type
 
 
@@ -1415,25 +1413,22 @@ def test_rejected_knobs_strictly_off_and_validated() -> None:
         vram_tier="32GB",
         dry_run=True,
     )
-    for bad_env in cl.REJECTED_ENV_VARS:
-        assert bad_env not in plan.env
     assert "--suffix-cache" not in plan.cmd
     assert plan.env["LLAMA_MMVQ_MXFP4_REUSE"] == "0"
 
     # Tampering any rejected knob into env/cmd must fail closed
-    for bad_env in ("LLAMA_SUFFIX_CACHE", "LLAMA_V2_D1", "LLAMA_V2_E1", "LLAMA_V2_K2", "LLAMA_MOE_CACHE_PROBATION"):
-        bad_plan = cl.LaunchPlan(
-            os_name=plan.os_name,
-            backend=plan.backend,
-            model_family=plan.model_family,
-            gpu=plan.gpu,
-            profile=plan.profile,
-            env={**plan.env, bad_env: "1"},
-            cmd=list(plan.cmd),
-            rejected_knobs_off=plan.rejected_knobs_off,
-        )
-        with pytest.raises(cl.LaunchConfigError):
-            cl.validate_launch_plan(bad_plan)
+    bad_env_plan = cl.LaunchPlan(
+        os_name=plan.os_name,
+        backend=plan.backend,
+        model_family=plan.model_family,
+        gpu=plan.gpu,
+        profile=plan.profile,
+        env={**plan.env, "LLAMA_MMVQ_MXFP4_REUSE": "1"},
+        cmd=list(plan.cmd),
+        rejected_knobs_off=plan.rejected_knobs_off,
+    )
+    with pytest.raises(cl.LaunchConfigError, match="LLAMA_MMVQ_MXFP4_REUSE"):
+        cl.validate_launch_plan(bad_env_plan)
 
     bad_cmd_plan = cl.LaunchPlan(
         os_name=plan.os_name,

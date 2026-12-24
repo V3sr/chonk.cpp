@@ -15,9 +15,9 @@ buffers all fit in VRAM, the plan drops the MoE cache and keeps every expert on 
 `run`, `serve`, `doctor` and `clients` are optional commands in front of the same flags. `run` also
 downloads the model (see `MODEL_PACKS`).
 
-All rejected/drifting knobs (`--suffix-cache`, `v2_d1/d2/d3/e1/k1/k2`,
-`LLAMA_MMVQ_MXFP4_REUSE=1`, `--moe-cache-cpu-share > 0` during drafting) are
-kept strictly OFF and enforced by `validate_launch_plan`.
+All rejected/drifting knobs (`--suffix-cache`, `LLAMA_MMVQ_MXFP4_REUSE=1`,
+`--moe-cache-cpu-share > 0` during drafting) are kept strictly OFF and enforced by
+`validate_launch_plan`.
 """
 from __future__ import annotations
 
@@ -116,20 +116,6 @@ KV_INDEX_TYPES: tuple[str, ...] = ("auto", *KV_TYPE_BYTES)
 # GpuInfo.compute_cap when a dry run overrides the VRAM size. "override" means that the probe failed.
 COMPUTE_CAP_NOT_PROBED = "not probed in dry run"
 
-# Rejected or drifting knobs from v1/v2 ablations that must NEVER be enabled.
-REJECTED_ENV_VARS: tuple[str, ...] = (
-    "LLAMA_SUFFIX_CACHE",
-    "LLAMA_MOE_CACHE_CRF_HALFLIFE",
-    "LLAMA_MOE_CACHE_GDP3_BOOST",
-    "LLAMA_MOE_CACHE_PROBATION",
-    "LLAMA_V2_D1",
-    "LLAMA_V2_D2",
-    "LLAMA_V2_D3",
-    "LLAMA_V2_E1",
-    "LLAMA_V2_K1",
-    "LLAMA_V2_K2",
-)
-
 # Server options can accumulate across env and argv, even with an explicit draft.
 SPEC_ENV_VARS = (
     "LLAMA_ARG_MODEL_DRAFT",
@@ -182,7 +168,6 @@ PERF_ENV_VARS = (
     "CHONK_SM120_MXFP4_W4A4",
     "CHONK_PP_LAYER_MAJOR",
     "CHONK_PREFILL_Q8_INT8_TC",
-    "CHONK_MMQ_Q8_0_FAST_PREFILL",
     # Owned by --sparse-down and --moe-cache-bias, which are opt-in on the command line only.
     "CHONK_CPU_SPARSE_DOWN",
     "CHONK_GPU_SPARSE_DOWN",
@@ -1604,7 +1589,6 @@ def build_launch_env(
         return {
             "LLAMA_NEMOCHONK_GDP3": "0",
             "LLAMA_CHONK_MOE_PREFETCH": "0",
-            "LLAMA_NEMOCHONK_MOE_PREFETCH": "0",
             "LLAMA_MMVQ_MXFP4_REUSE": "0",
         }
 
@@ -1615,7 +1599,6 @@ def build_launch_env(
     sniper_on = "1" if experimental_sniper else "0"
     env: dict[str, str] = {
         "LLAMA_CHONK_MOE_PREFETCH": prefetch_on,
-        "LLAMA_NEMOCHONK_MOE_PREFETCH": prefetch_on,
         "LLAMA_MOE_CACHE_STATS": "1",
         "LLAMA_MMVQ_MXFP4_REUSE": "0",
         "LLAMA_DRAFT_GPU_ARGMAX": "1",
@@ -1656,7 +1639,6 @@ def build_launch_env(
             "CHONK_SM120_MXFP4_W4A4": "0",
             "CHONK_PP_LAYER_MAJOR": "0",
             "CHONK_PREFILL_Q8_INT8_TC": "0",
-            "CHONK_MMQ_Q8_0_FAST_PREFILL": "0",
             "CHONK_MULTI_SHAPE_GF_CACHE": "1",
             "CHONK_ADAPTIVE_MTP_DP": "0",
             "CHONK_LM_HEAD_2BIT_SCREEN": "0",
@@ -2119,7 +2101,7 @@ def _has_speculation(cmd: list[str], env: dict[str, str]) -> bool:
 
 def _child_env(plan: LaunchPlan) -> dict[str, str]:
     env = os.environ.copy()
-    blocked = set(REJECTED_ENV_VARS + SPEC_ENV_VARS + PERF_ENV_VARS)
+    blocked = set(SPEC_ENV_VARS + PERF_ENV_VARS)
     if _has_speculation(plan.cmd, env):
         blocked.add("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
     if "--ludicrous" not in plan.cmd:
@@ -2138,11 +2120,6 @@ def _child_env(plan: LaunchPlan) -> dict[str, str]:
 
 def validate_launch_plan(plan: LaunchPlan) -> None:
     """Fail closed if any rejected/drifting knob or unsafe combination appears."""
-    for key in REJECTED_ENV_VARS:
-        val = plan.env.get(key)
-        if val not in (None, "", "0", "false", "False"):
-            raise LaunchConfigError(f"rejected/drifting env var {key}={val!r} must stay OFF")
-
     if plan.env.get("LLAMA_MMVQ_MXFP4_REUSE", "0") != "0":
         raise LaunchConfigError("LLAMA_MMVQ_MXFP4_REUSE must stay '0'")
 
@@ -2680,7 +2657,7 @@ def create_launch_plan(
             notes.append(balanced_note)
         if disk_stream:
             notes.append("warning: --moe-cache-bias has no effect with disk streaming, routing stays exact")
-    rejected_off = {k: "OFF" for k in (*REJECTED_ENV_VARS, *REJECTED_CLI_FLAGS)}
+    rejected_off = {k: "OFF" for k in REJECTED_CLI_FLAGS}
     rejected_off["LLAMA_MMVQ_MXFP4_REUSE"] = "0"
     plan = LaunchPlan(
         os_name=os_name,

@@ -9,7 +9,6 @@ param(
     [string]$Version = "latest",
     [string]$InstallDir = "",
     [string]$Repo = "V3sr/chonk.cpp",
-    [double]$VramGib = 0,
     [switch]$NoPath,
     [switch]$DryRun,
     [switch]$Help
@@ -28,7 +27,6 @@ Options:
   -Version TAG                Release tag or 'latest' (default: latest)
   -InstallDir PATH            Install directory (default: %LOCALAPPDATA%\chonk)
   -Repo OWNER/REPO            GitHub repository (default: V3sr/chonk.cpp)
-  -VramGib GIB                Optional VRAM override in GiB
   -NoPath                     Do not add chonk to the user PATH
   -DryRun                     Show resolved URLs, backend, and commands without downloading
   -Help                       Show help
@@ -82,7 +80,7 @@ Assert-ChonkInstallDir $InstallDir
 
 $effBackend = $Backend.ToLowerInvariant()
 $gpuName = "unknown"
-$detectedVramGib = $VramGib
+$vramLabel = "unknown"
 
 if ($effBackend -eq "vulkan") {
     $gpuName = "Vulkan GPU"
@@ -99,8 +97,8 @@ if ($effBackend -eq "vulkan") {
             if ($parts.Count -ge 2) {
                 $gpuName = $parts[0].Trim()
                 $mib = 0.0
-                if ($detectedVramGib -le 0 -and [double]::TryParse($parts[1].Trim(), [ref]$mib)) {
-                    $detectedVramGib = [Math]::Round($mib / 1024.0, 1)
+                if ([double]::TryParse($parts[1].Trim(), [ref]$mib)) {
+                    $vramLabel = "$([Math]::Round($mib / 1024.0, 1))"
                 }
                 $effBackend = "cuda"
             }
@@ -124,7 +122,6 @@ if ($effBackend -eq "vulkan") {
         Write-Warning "chonk needs nvidia-smi to size a launch. Fix the NVIDIA driver, or pass --vram-gib to chonk."
     }
 }
-$vramLabel = if ($detectedVramGib -gt 0) { "$detectedVramGib" } else { "unknown" }
 
 if ($Version -eq "latest") {
     $downloadBase = "https://github.com/$Repo/releases/latest/download"
@@ -139,7 +136,7 @@ $shimCmdPath = Join-Path $shimBinDir "chonk.cmd"
 
 if ($DryRun) {
     Write-Host "[dry-run] repo=$Repo version=$Version"
-    Write-Host "[dry-run] backend=$effBackend gpu='$gpuName' vram_gib=$vramLabel"
+    Write-Host "[dry-run] backend=$effBackend gpu='$gpuName'"
     Write-Host "[dry-run] sha256sums_url=$sumsUrl"
     Write-Host "[dry-run] asset_pattern=chonk-*-$targetSuffix"
     Write-Host "[dry-run] install_dir=$InstallDir"

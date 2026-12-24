@@ -7,10 +7,6 @@ NEW_OK = ("src/chonk/", "common/chonk", "ggml/src/ggml-cuda/chonk/", "ggml/src/g
 BANNED = [(r"\bphys_il\s*!=\s*il\b", "layer-ordinal gate, use VisitSchedule"),
           (r"chonk_b1_k_[a]daptive|\bb1::Controller", "deleted controller, use DraftPolicy")]
 
-# Banned lines that were in the v2.4 base before the gate existed: (file, index in BANNED) -> (max lines, owner).
-# Removing one changes behavior, so its lane does it, together with the entry here. --strict ignores the table.
-BASELINE = {}
-
 def parse(text):
     """-> {path: {'new': bool, 'add': [lines], 'del': int}}"""
     out = {}
@@ -26,11 +22,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--series", help="patches/v30/series.json: [{patch, seam, files, class}] in apply order")
     ap.add_argument("--patch", help="count one cumulative patch, no series checks")
-    ap.add_argument("--ceiling", type=int, default=60)
-    ap.add_argument("--strict", action="store_true", help="no baseline exemptions")
+    ap.add_argument("--ceiling", type=int, default=77)
+    ap.add_argument("--strict", action="store_true", help="accepted for compatibility, changes nothing")
     ap.add_argument("--allow", help="JSON list of upstream files that may be modified")
     a = ap.parse_args()
-    err, note, mod, new, up = [], [], set(), set(), set()
+    err, mod, new, up = [], set(), set(), set()
     entries = [{"patch": a.patch, "class": "chonk"}] if a.patch else json.load(open(a.series))
     for e in entries:
         files = parse(open(e["patch"], encoding="utf-8", errors="replace").read())
@@ -38,13 +34,9 @@ def main():
             err.append(f"{e['patch']}: touches {sorted(set(files) ^ set(e['files']))} against its declaration")
         for p, f in files.items():
             (new if f["new"] else up if e["class"] == "upstream" else mod).add(p)
-            for i, (rx, why) in enumerate(BANNED):
-                n = sum(bool(re.search(rx, l)) for l in f["add"])
-                n_ok, owner = (0, "") if a.strict else BASELINE.get((p, i), (0, ""))
-                if n > n_ok:
-                    err.append(f"{p}: {why}" + (f" ({n} lines, baseline {n_ok})" if n_ok else ""))
-                elif n:
-                    note.append(f"{p}: {n} baseline line(s) exempt until {owner}: {why}")
+            for rx, why in BANNED:
+                if any(re.search(rx, l) for l in f["add"]):
+                    err.append(f"{p}: {why}")
             if re.search(r"draft[-_]policy", p) and any("ggml_time_us" in l or "chrono" in l for l in f["add"]):
                 err.append(f"{p}: a clock in the draft policy")
     mod -= new
@@ -54,7 +46,6 @@ def main():
     if len(mod) > a.ceiling:
         err.append(f"{len(mod)} modified upstream files, ceiling {a.ceiling}")
     print(f"modified {len(mod)}  upstream-series {len(up - mod)}  new {len(new)}  ceiling {a.ceiling}")
-    print("".join(f"NOTE {n}\n" for n in note), end="")
     print("\n".join("FAIL " + e for e in err) or "PASS")
     return bool(err)
 

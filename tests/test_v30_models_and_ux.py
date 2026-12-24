@@ -466,8 +466,9 @@ def test_seam_gate(tmp_path):
     ok = run_script("check_v30_seams.py", "--patch", patch("new"))
     assert ok.returncode == 0 and re.search(r"^modified 1 .*\nPASS$", ok.stdout.strip())
     assert run_script("check_v30_seams.py", "--patch", patch("new"), "--ceiling", "0").returncode == 1
-    banned = run_script("check_v30_seams.py", "--patch", patch("if (phys_il != il) {}"))
-    assert banned.returncode == 1 and "VisitSchedule" in banned.stdout
+    for extra in ((), ("--strict",)):  # --strict is a no-op that old callers still pass
+        banned = run_script("check_v30_seams.py", "--patch", patch("if (phys_il != il) {}"), *extra)
+        assert banned.returncode == 1 and "VisitSchedule" in banned.stdout and "ceiling 77" in banned.stdout
 
 
 @pytest.mark.parametrize("name", ("check_v30_seams.py", "analyze_glm54_trace.py"))
