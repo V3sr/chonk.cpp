@@ -1081,6 +1081,131 @@ def is_large_nvme_moe(family: str, variant: ModelVariant | None = None, gguf_arc
     return family == "glm-loop" or (variant is not None and variant.large) or gguf_arch in _LARGE_MOE_ARCHS
 
 
+# <= 24 GB GPUs + >= 4-bit large MoEs suffer W=8 speculative H2D union bloat
+# without KLD-verified CoPrune (e.g. Hy4.1-flash IQ4_XS on RTX 4090: 23.91 no-draft vs 20.03 DFly2.1).
+LARGE_MOE_4BIT_DRAFT_GUARD_MAX_VRAM_GIB = 24.5
+LARGE_MOE_4BIT_EXPERT_BYTES_THRESHOLD = 60 * 1024 ** 3  # 60 GiB fallback if quant tag is opaque
+
+_WIDE_EXPERT_QUANT_RE = re.compile(
+    r"(?:^|[-_./])("
+    r"i?q4(?:_[01k]|_k_[sml]|_nl|_xs|_s|_m)?|"
+    r"mxfp4|fp4|"
+    r"i?q5(?:_[01k]|_k_[sml])?|"
+    r"q6_k|q8_0|q8_k(?:_xl)?|bf16(?!p)|f16(?!p)|fp16(?!p)|f32(?!p)"
+    r")(?:[-_./]|$)",
+    re.IGNORECASE,
+)
+_NARROW_EXPERT_QUANT_RE = re.compile(
+    r"(?:^|[-_./])(?:i?q[123](?:_[01k]|_k_[sml]|_xxs|_xs|_s|_m)?)(?:[-_./]|$)",
+    re.IGNORECASE,
+)
+
+# GGUF general.file_type values >= 4-bit (llama.h LLAMA_FTYPE_*):
+_GGUF_FTYPE_4BIT_OR_WIDER = frozenset({
+    0,   # ALL_F32
+    1,   # MOSTLY_F16
+    2,   # MOSTLY_Q4_0
+    3,   # MOSTLY_Q4_1
+    7,   # MOSTLY_Q8_0
+    8,   # MOSTLY_Q5_0
+    9,   # MOSTLY_Q5_1
+    14,  # MOSTLY_Q4_K_S
+    15,  # MOSTLY_Q4_K_M
+    16,  # MOSTLY_Q5_K_S
+    17,  # MOSTLY_Q5_K_M
+    18,  # MOSTLY_Q6_K
+    25,  # MOSTLY_IQ4_NL
+    30,  # MOSTLY_IQ4_XS
+    32,  # MOSTLY_BF16
+    38,  # MOSTLY_MXFP4_MOE
+})
+
+
+def is_four_bit_or_wider_moe(
+    model_path: str | Path,
+    *,
+    quant_tag: str = "",
+    layout: GgufLayout | None = None,
+) -> bool:
+    """True when the model's MoE experts are >= 4-bit (or >= 60 GiB expert bytes on disk)."""
+    for text in (quant_tag, _basename(model_path)):
+        if not text:
+            continue
+        if _NARROW_EXPERT_QUANT_RE.search(text) and not _WIDE_EXPERT_QUANT_RE.search(text):
+            return False
+        if _WIDE_EXPERT_QUANT_RE.search(text):
+            return True
+    eff_layout = read_gguf_layout(model_path) if layout is None else layout
+    if eff_layout is not None:
+        ftype = eff_layout.kv.get("general.file_type")
+        if isinstance(ftype, int):
+            return ftype in _GGUF_FTYPE_4BIT_OR_WIDER
+    expert_bytes = read_gguf_expert_bytes(model_path)
+    return expert_bytes is not None and expert_bytes >= LARGE_MOE_4BIT_EXPERT_BYTES_THRESHOLD
+
+
+def should_suppress_auto_draft(
+    *,
+    vram_gib: float,
+    large_moe: bool,
+    wide_quant: bool,
+    explicit_draft: bool,
+    force_draft: bool,
+    kld_verified_coprune: bool = False,
+) -> tuple[bool, str | None]:
+    """Return (suppress, note) for the <= 24 GB + >= 4-bit large-MoE drafter guard."""
+    if not (large_moe and wide_quant and vram_gib <= LARGE_MOE_4BIT_DRAFT_GUARD_MAX_VRAM_GIB):
+        return False, None
+    if kld_verified_coprune:
+        return False, None
+    if explicit_draft or force_draft:
+        return (
+            False,
+            "warning: speculative drafting on a <= 24 GB GPU with a >= 4-bit large MoE can regress "
+            "throughput due to W=8 PCIe H2D union bloat (e.g. Hy4.1-flash IQ4_XS on RTX 4090: "
+            "23.91 tok/s no-draft vs 20.03 tok/s with DFly2.1); proceeding because draft was explicitly requested.",
+        )
+    return (
+        True,
+        "[chonk] auto-draft suppressed: <= 24 GB GPU + >= 4-bit large MoE causes speculative verify "
+        "PCIe H2D union bloat without KLD-verified CoPrune (e.g. Hy4.1-flash IQ4_XS: 23.91 no-draft vs "
+        "20.03 tok/s with DFly2.1 on RTX 4090). Pass -md <draft> or --force-draft to override.",
+    )
+
+
+def should_suppress_windows_mmap_host_tier(
+    *,
+    os_name: str,
+    load_mode: str,
+    moe_cache_host_mib: int | None,
+    nvme_direct_decode_active: bool,
+    force_host_tier: bool = False,
+) -> tuple[bool, str | None]:
+    """Guard against Windows -lm mmap + --moe-cache-host-mib page-fault thrashing (37x prefill slowdown)."""
+    if (
+        os_name != "windows"
+        or load_mode != "mmap"
+        or moe_cache_host_mib is None
+        or moe_cache_host_mib <= 0
+        or nvme_direct_decode_active
+    ):
+        return False, None
+    if force_host_tier:
+        return (
+            False,
+            f"[chonk] WARNING: --moe-cache-host-mib {moe_cache_host_mib} with Windows -lm mmap "
+            "(without --nvme-direct-decode) collides in page-fault thrashing (measured 37x prefill slowdown: "
+            "16.7 -> 0.45 tok/s); proceeding because --force-host-tier was requested.",
+        )
+    return (
+        True,
+        f"[chonk] WARNING: omitting --moe-cache-host-mib {moe_cache_host_mib} on Windows with -lm mmap "
+        "(without --nvme-direct-decode): HostTier + Windows mmap collide in page-fault thrashing "
+        "(measured 37x prefill slowdown: 16.7 -> 0.45 tok/s). Pass --nvme-direct-decode on "
+        "or --force-host-tier to override.",
+    )
+
+
 def _is_hy_v4_flash(variant: ModelVariant | None, gguf_arch: str | None) -> bool:
     return (
         (variant is not None and variant.name == "hy4.1-flash")
@@ -2576,6 +2701,9 @@ def create_launch_plan(
     nvme_qd: int | None = None,
     pin_budget_gib: float | None = None,
     suffix_patterns: bool = False,
+    force_draft: bool = False,
+    force_host_tier: bool = False,
+    quant_tag: str = "",
 ) -> LaunchPlan:
     os_name = detect_os(os_override)
     eff_backend = backend.strip().lower()
@@ -2727,6 +2855,18 @@ def create_launch_plan(
     gguf_arch = read_gguf_architecture(model)
     large_moe = is_large_nvme_moe(eff_family, known, gguf_arch)
     hy_v4_flash = _is_hy_v4_flash(known, gguf_arch)
+    if draft is not None:
+        wide_quant = is_four_bit_or_wider_moe(model, quant_tag=quant_tag)
+        _, draft_guard_note = should_suppress_auto_draft(
+            vram_gib=gpu.vram_mib / 1024.0,
+            large_moe=large_moe,
+            wide_quant=wide_quant,
+            explicit_draft=True,
+            force_draft=force_draft,
+            kld_verified_coprune=False,
+        )
+        if draft_guard_note:
+            notes.append(draft_guard_note)
     residency = plan_residency(
         model=model,
         profile=profile,
@@ -2810,6 +2950,26 @@ def create_launch_plan(
     load_mode = "mmap" if disk_stream or pin_experts else auto_load_mode
     if load_mode == "none" and nvme_env.get("CHONK_NVME_DIRECT_DECODE") == "1":
         load_mode = "auto"  # direct I/O only reads experts of a mapped file
+    if moe_cache_host_mib is not None and moe_cache_host_mib < 0:
+        raise LaunchConfigError(f"--moe-cache-host-mib must be non-negative, got {moe_cache_host_mib}")
+    nvme_direct_active = (
+        nvme_env.get("CHONK_NVME_DIRECT_DECODE") == "1"
+        or (
+            nvme_direct_decode != "off"
+            and os.environ.get("CHONK_NVME_DIRECT_DECODE", "").strip() == "1"
+            and os.environ.get("LLAMA_MOE_CACHE_DIRECT_IO", "").strip() != "0"
+        )
+    )
+    suppress_host_tier, host_tier_warn = should_suppress_windows_mmap_host_tier(
+        os_name=os_name,
+        load_mode=load_mode,
+        moe_cache_host_mib=moe_cache_host_mib,
+        nvme_direct_decode_active=nvme_direct_active,
+        force_host_tier=force_host_tier,
+    )
+    eff_moe_cache_host_mib = None if suppress_host_tier else moe_cache_host_mib
+    if host_tier_warn:
+        notes.append(host_tier_warn)
     pin_env, pin_notes = plan_pin_budget(pin_budget_gib, profile, load_mode)
     if load_mode == "auto":
         notes.append("[chonk] -lm auto: the model file is mapped, so its experts do not have to fit in RAM")
@@ -2857,7 +3017,7 @@ def create_launch_plan(
         threads=threads,
         spec_depth=spec_depth,
         cache_mib=cache_mib,
-        moe_cache_host_mib=moe_cache_host_mib,
+        moe_cache_host_mib=eff_moe_cache_host_mib,
         jinja=jinja,
         load_mode=load_mode,
         swa_full=swa_full,
@@ -2930,9 +3090,9 @@ def create_launch_plan(
             "[chonk] NON-EXACT opt-in: --chonk-fast enables approximate fast MoE routing, "
             "so output can differ from exact routing. Needs a v2.4.0 engine."
         )
-    if moe_cache_host_mib is not None:
+    if eff_moe_cache_host_mib is not None:
         notes.append(
-            f"[chonk] --moe-cache-host-mib {moe_cache_host_mib}: dynamic host-RAM expert cache budget "
+            f"[chonk] --moe-cache-host-mib {eff_moe_cache_host_mib}: dynamic host-RAM expert cache budget "
             "(for >RAM models like GLM-5.4 or Hy4.1-flash). Needs a v2.4.0 engine."
         )
     rejected_off = {k: "OFF" for k in REJECTED_CLI_FLAGS}
@@ -3877,6 +4037,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--models-dir", type=Path, default=None,
                    help="Folder for downloaded models (default: $CHONK_MODELS_DIR, else ~/.cache/chonk/models)")
     p.add_argument("--no-draft", action="store_true", help="With run or -hf: do not download or use the pack's draft model")
+    p.add_argument(
+        "--force-draft",
+        action="store_true",
+        help="Force auto-attaching a pack drafter even on <= 24 GB GPU + >= 4-bit large MoE",
+    )
     p.add_argument("--bin-dir", type=Path, default=Path("./build/bin"), help="Directory containing llama-server binary")
     p.add_argument("-m", "--model", type=Path, default=None,
                    help="Path to target GGUF model (required, except with --print-client-config alone)")
@@ -3965,6 +4130,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Dynamic host-RAM expert cache budget in MiB, passed to llama-server "
             "(for >RAM models like GLM-5.4 or Hy4.1-flash). Needs a v2.4.0 engine. Default: unset"
+        ),
+    )
+    p.add_argument(
+        "--force-host-tier",
+        action="store_true",
+        help=(
+            "Force passing --moe-cache-host-mib even on Windows with -lm mmap "
+            "(not recommended without --nvme-direct-decode)"
         ),
     )
     p.add_argument("--cache-ram", dest="cache_ram_mib", type=int, default=None, help="Prompt cache RAM in MiB")
@@ -4059,6 +4232,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _apply_command(p, args)
     if args.command == "doctor":
         return args
+    if args.no_draft and args.force_draft:
+        p.error("--no-draft and --force-draft cannot be combined")
     if args.mmproj_on_demand and args.mmproj is None:
         p.error("--mmproj-on-demand requires --mmproj")
     if args.model is None and args.hub_spec is None and not _client_config_only(args):
@@ -4128,6 +4303,9 @@ def _plan_from_args(args: argparse.Namespace, hub: HubModel | None) -> LaunchPla
         nvme_qd=args.nvme_qd,
         pin_budget_gib=args.pin_budget_gib,
         suffix_patterns=args.suffix_patterns,
+        force_draft=args.force_draft,
+        force_host_tier=args.force_host_tier,
+        quant_tag=hub.quant if hub is not None else "",
     )
     return plan if hub is None else hub.finish_plan(plan)
 
@@ -4159,18 +4337,56 @@ def main(argv: list[str] | None = None) -> int:
             if _client_config_only(args):
                 print(client_config["text"])
                 return 0
+        explicit_draft = args.draft is not None
+        draft_guard_note: str | None = None
         plan_only = args.dry_run or args.print_cmd or client_config is not None
         if args.hub_spec is not None:
             hub = resolve_hub_model(args.hub_spec, args, offline=plan_only)
             args.model = hub.path(hub.files[0])
             if hub.draft is not None:
                 args.draft = hub.path(hub.draft)
+        if hub is not None and hub.draft is not None and not explicit_draft:
+            mask = os.environ.get("CUDA_VISIBLE_DEVICES", "0") if args.gpu_index is None else str(args.gpu_index)
+            probe_gpu = detect_gpu(
+                backend=args.backend.strip().lower(),
+                vram_gib=args.vram_gib,
+                vram_tier=args.vram_tier,
+                gpu_index=mask.split(",", 1)[0].strip(),
+                dry_run=args.dry_run,
+            )
+            eff_family = detect_model_family(args.model, args.model_family)
+            identity = read_gguf_identity(args.model)
+            known = detect_model_variant(args.model, args.model_family, identity)
+            if args.preset is not None and args.model_family.strip().lower() == "auto":
+                if known is not None:
+                    eff_family = known.family
+                elif eff_family == "nemochonk":
+                    eff_family = "generic"
+            gguf_arch = identity.architecture or read_gguf_architecture(args.model)
+            large_moe = is_large_nvme_moe(eff_family, known, gguf_arch)
+            wide_quant = is_four_bit_or_wider_moe(args.model, quant_tag=hub.quant)
+            suppress, guard_note = should_suppress_auto_draft(
+                vram_gib=probe_gpu.vram_mib / 1024.0,
+                large_moe=large_moe,
+                wide_quant=wide_quant,
+                explicit_draft=False,
+                force_draft=args.force_draft,
+                kld_verified_coprune=False,
+            )
+            if suppress:
+                hub = replace(hub, draft=None)
+                args.draft = None
+                draft_guard_note = guard_note
         plan = _plan_from_args(args, hub)
+        if draft_guard_note:
+            plan = replace(plan, notes=(*plan.notes, draft_guard_note))
         if hub is not None and not plan_only:
             # The first plan caught bad flags and a missing GPU. Now the header can size the real one.
             preflight_download(hub, plan)
             download_hub_model(hub)
             plan = _plan_from_args(args, hub)
+            if draft_guard_note:
+                plan = replace(plan, notes=(*plan.notes, draft_guard_note))
         if client_config is not None:
             # The plan knows the final context, so the settings can name it.
             client_config = build_client_config(
