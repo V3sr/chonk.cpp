@@ -121,9 +121,23 @@ jobs:
             test-chonk-hy4-ops \
             test-chonk-suffix-anchor \
             test-chonk-glm-loop-2e \
+            test-chonk-apro-moe \
+            test-chonk-loop-exit \
+            test-chonk-aeons-budget \
+            test-chonk-coprune \
+            test-chonk-lane2 \
+            test-chonk-wave-c2 \
+            test-chonk-dfly21 \
+            test-chonk-dflash2-nemo \
+            test-chonk-hy41 \
+            test-chonk-ese-compact \
+            test-chonk-partial-pin \
+            test-chonk-mxcode2b \
+            test-chonk-args \
+            test-chonk-decode-turbo \
             test-chonk-backend-ops
           ctest --test-dir llama_build --output-on-failure \
-            -R "^test-chonk-(prefill|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|hy4-ops|suffix-anchor|glm-loop-2e)$"
+            -R "^test-chonk-(prefill|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|hy4-ops|suffix-anchor|glm-loop-2e|apro-moe|loop-exit|aeons-budget|coprune|lane2|wave-c2|dfly21|dflash2-nemo|hy41|ese-compact|partial-pin|mxcode2b|args|decode-turbo)$"
           ccache -s
 
   windows-installer-ps51:

@@ -110,9 +110,9 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
         "tests/chonk/test-draft-fit.cpp",
     }
     assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
-    # chonk code lives in new files. Rebased onto Dec 25 upstream 5090ef28: 87 modified upstream files, 173 new chonk files.
+    # chonk code lives in new files. Rebased onto Dec 25 upstream 5090ef28: 87 modified upstream files, 177 new chonk files.
     new = patch_text.count("\nnew file mode ")
-    assert (len(files) - new, new) == (87, 173), "Update the file counts in README.md and docs/BENCHMARKS.md too"
+    assert (len(files) - new, new) == (87, 177), "Update the file counts in README.md and docs/BENCHMARKS.md too"
 
 
 # --- features that must stay in the engine --------------------------------------------
@@ -286,6 +286,12 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "CHONK_PIN_BUDGET_GIB",
         "CHONK_ROUTE_TRACE",
         "LLAMA_CHONK_EXPERT_SET",
+    ),
+    "wave-a3-apro-loop-exit": (
+        "CHONK_APRO_MOE",
+        "class AproTracker",
+        "CHONK_GLM_LOOP_EXIT",
+        "class LoopExitController",
     ),
 }
 

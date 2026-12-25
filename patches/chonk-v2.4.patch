@@ -38365,6 +38365,693 @@ index 0000000000000000000000000000000000000000..7995bfd95bf9e2994aa8e5b9f4517bc6
 +};
 +
 +} // namespace chonk
+diff --git a/src/chonk/apro-moe.h b/src/chonk/apro-moe.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2fb1ab6c77612611ed14ed8a0905659361793ff8
+--- /dev/null
++++ b/src/chonk/apro-moe.h
+@@ -0,0 +1,681 @@
++#pragma once
++
++// Wave A3 Part 1: APRO-MoE (arXiv:2612.16084)
++// Two-Signal Routing Policy & Mixed-Precision Hot/Cold Tiering.
++//
++// Pure C++17 header-only implementation:
++// - Zero CUDA / ggml dependencies.
++// - Zero wall-clock or timer dependencies; strictly deterministic and clock-free.
++// - OFF by default (CHONK_APRO_MOE=0): zero heap allocations, zero overhead.
++//
++// Two-signal separation per physical MoE layer:
++//   1. Precision upgrade signal (gate-mass share s_m(e) = m_e / sum_j m_j):
++//      Experts with s_m(e) >= theta (theta_prefill in prefill, theta_decode in decode)
++//      qualify for high-precision tiers (HotVram or WarmRam), capped by vram_budget + ram_budget.
++//      Low-mass experts remain ColdBase (eligible to skip NVMe refinement when a DRAM base exists).
++//   2. Placement tier signal (invocation share s_f(e) = f_e / sum_j f_j):
++//      Among precision-upgraded experts, rank by s_f(e) desc (tie-break: gate_mass desc,
++//      then expert id asc) -> top vram_budget get HotVram, next ram_budget get WarmRam.
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++namespace chonk {
++
++enum class AproTier : uint8_t {
++    ColdBase = 0,
++    WarmRam  = 1,
++    HotVram  = 2,
++};
++
++inline const char * apro_tier_name(AproTier tier) {
++    switch (tier) {
++        case AproTier::ColdBase: return "cold_base";
++        case AproTier::WarmRam:  return "warm_ram";
++        case AproTier::HotVram:  return "hot_vram";
++    }
++    return "unknown";
++}
++
++namespace detail {
++
++inline bool apro_read_env_small(const char * name, char * dst, size_t dst_cap) {
++    if (name == nullptr || *name == '\0' || dst == nullptr || dst_cap == 0) {
++        return false;
++    }
++    dst[0] = '\0';
++#ifdef _MSC_VER
++    size_t required = 0;
++    if (getenv_s(&required, dst, dst_cap, name) != 0 || required <= 1) {
++        dst[0] = '\0';
++        return false;
++    }
++    return dst[0] != '\0';
++#else
++    const char * val = std::getenv(name);
++    if (val == nullptr || *val == '\0') {
++        return false;
++    }
++    const size_t n = std::strlen(val);
++    if (n >= dst_cap) {
++        return false;
++    }
++    std::memcpy(dst, val, n + 1);
++    return true;
++#endif
++}
++
++inline bool apro_read_env(const char * name, std::string & out) {
++    out.clear();
++    if (name == nullptr || *name == '\0') {
++        return false;
++    }
++#ifdef _MSC_VER
++    char * buf = nullptr;
++    size_t len = 0;
++    if (_dupenv_s(&buf, &len, name) != 0 || buf == nullptr) {
++        return false;
++    }
++    out.assign(buf);
++    std::free(buf);
++    return !out.empty();
++#else
++    const char * val = std::getenv(name);
++    if (val == nullptr || *val == '\0') {
++        return false;
++    }
++    out.assign(val);
++    return true;
++#endif
++}
++
++inline bool apro_parse_flag(const char * s, bool def) {
++    if (s == nullptr || *s == '\0') {
++        return def;
++    }
++    if (std::strcmp(s, "1") == 0 || std::strcmp(s, "true") == 0 || std::strcmp(s, "TRUE") == 0 ||
++        std::strcmp(s, "on") == 0 || std::strcmp(s, "ON") == 0 ||
++        std::strcmp(s, "yes") == 0 || std::strcmp(s, "YES") == 0) {
++        return true;
++    }
++    if (std::strcmp(s, "0") == 0 || std::strcmp(s, "false") == 0 || std::strcmp(s, "FALSE") == 0 ||
++        std::strcmp(s, "off") == 0 || std::strcmp(s, "OFF") == 0 ||
++        std::strcmp(s, "no") == 0 || std::strcmp(s, "NO") == 0) {
++        return false;
++    }
++    return def;
++}
++
++inline float apro_parse_f32(const char * s, float def, float lo, float hi) {
++    if (s == nullptr || *s == '\0') {
++        return def;
++    }
++    char * end = nullptr;
++    const float x = std::strtof(s, &end);
++    if (end == s || *end != '\0' || !std::isfinite(x)) {
++        return def;
++    }
++    return std::clamp(x, lo, hi);
++}
++
++inline int32_t apro_parse_i32(const char * s, int32_t def, int32_t lo, int32_t hi) {
++    if (s == nullptr || *s == '\0') {
++        return def;
++    }
++    char * end = nullptr;
++    const long x = std::strtol(s, &end, 10);
++    if (end == s || *end != '\0') {
++        return def;
++    }
++    return static_cast<int32_t>(std::clamp<long>(x, lo, hi));
++}
++
++inline float apro_clamp_finite(float x, float def, float lo, float hi) {
++    if (!std::isfinite(x)) {
++        return def;
++    }
++    return std::clamp(x, lo, hi);
++}
++
++} // namespace detail
++
++struct AproConfig {
++    bool        enabled              = false;  // CHONK_APRO_MOE=0 (default OFF)
++    float       half_life            = 128.0f; // CHONK_APRO_HALF_LIFE in [1.0, 1e6]
++    float       theta_prefill        = 0.015f; // CHONK_APRO_THETA_PREFILL (theta_1) in [0.0, 1.0]
++    float       theta_decode         = 0.010f; // CHONK_APRO_THETA_DECODE (theta_2) in [0.0, 1.0]
++    float       hot_vram_frac        = 0.25f;  // CHONK_APRO_HOT_FRAC in [0.0, 1.0]
++    float       warm_ram_frac        = 0.50f;  // CHONK_APRO_WARM_FRAC in [0.0, 1.0]
++    int32_t     min_hot_per_layer    = 0;      // CHONK_APRO_MIN_HOT >= 0
++    int32_t     max_upgrade_per_step = 32;     // CHONK_APRO_MAX_UPGRADE >= 0
++    std::string base_gguf_path;                // CHONK_APRO_BASE_GGUF (optional low-precision DRAM companion)
++
++    bool has_base_gguf() const {
++        return !base_gguf_path.empty();
++    }
++
++    AproConfig sanitized() const {
++        AproConfig out = *this;
++        out.half_life            = detail::apro_clamp_finite(out.half_life, 128.0f, 1.0f, 1e6f);
++        out.theta_prefill        = detail::apro_clamp_finite(out.theta_prefill, 0.015f, 0.0f, 1.0f);
++        out.theta_decode         = detail::apro_clamp_finite(out.theta_decode, 0.010f, 0.0f, 1.0f);
++        out.hot_vram_frac        = detail::apro_clamp_finite(out.hot_vram_frac, 0.25f, 0.0f, 1.0f);
++        out.warm_ram_frac        = detail::apro_clamp_finite(out.warm_ram_frac, 0.50f, 0.0f, 1.0f);
++        out.min_hot_per_layer    = std::clamp<int32_t>(out.min_hot_per_layer, 0, 1000000);
++        out.max_upgrade_per_step = std::clamp<int32_t>(out.max_upgrade_per_step, 0, 1000000);
++        return out;
++    }
++
++    static AproConfig from_env() {
++        AproConfig cfg;
++        char flag_buf[32];
++        if (!detail::apro_read_env_small("CHONK_APRO_MOE", flag_buf, sizeof(flag_buf))) {
++            return cfg;
++        }
++        cfg.enabled = detail::apro_parse_flag(flag_buf, false);
++        if (!cfg.enabled) {
++            return cfg;
++        }
++        std::string val;
++        if (detail::apro_read_env("CHONK_APRO_HALF_LIFE", val)) {
++            cfg.half_life = detail::apro_parse_f32(val.c_str(), 128.0f, 1.0f, 1e6f);
++        }
++        if (detail::apro_read_env("CHONK_APRO_THETA_PREFILL", val)) {
++            cfg.theta_prefill = detail::apro_parse_f32(val.c_str(), 0.015f, 0.0f, 1.0f);
++        }
++        if (detail::apro_read_env("CHONK_APRO_THETA_DECODE", val)) {
++            cfg.theta_decode = detail::apro_parse_f32(val.c_str(), 0.010f, 0.0f, 1.0f);
++        }
++        if (detail::apro_read_env("CHONK_APRO_HOT_FRAC", val)) {
++            cfg.hot_vram_frac = detail::apro_parse_f32(val.c_str(), 0.25f, 0.0f, 1.0f);
++        }
++        if (detail::apro_read_env("CHONK_APRO_WARM_FRAC", val)) {
++            cfg.warm_ram_frac = detail::apro_parse_f32(val.c_str(), 0.50f, 0.0f, 1.0f);
++        }
++        if (detail::apro_read_env("CHONK_APRO_MIN_HOT", val)) {
++            cfg.min_hot_per_layer = detail::apro_parse_i32(val.c_str(), 0, 0, 1000000);
++        }
++        if (detail::apro_read_env("CHONK_APRO_MAX_UPGRADE", val)) {
++            cfg.max_upgrade_per_step = detail::apro_parse_i32(val.c_str(), 32, 0, 1000000);
++        }
++        if (detail::apro_read_env("CHONK_APRO_BASE_GGUF", val)) {
++            cfg.base_gguf_path = val;
++        }
++        return cfg;
++    }
++};
++
++struct AproExpertSignal {
++    float    gate_mass   = 0.0f; // exponentially decayed accumulated router weight w_{l,e}
++    float    invocations = 0.0f; // exponentially decayed selection count
++    uint64_t last_step   = 0;    // logical step of last decay/update
++    AproTier tier        = AproTier::ColdBase;
++};
++
++struct AproStats {
++    uint64_t observations           = 0;
++    uint64_t reclassifications      = 0;
++    uint64_t hot_count              = 0;
++    uint64_t warm_count             = 0;
++    uint64_t cold_count             = 0;
++    uint64_t ssd_reads_avoided      = 0;
++    uint64_t ssd_refinements_issued = 0;
++    uint64_t prefill_cold_bypasses  = 0;
++
++    void reset() {
++        observations           = 0;
++        reclassifications      = 0;
++        hot_count              = 0;
++        warm_count             = 0;
++        cold_count             = 0;
++        ssd_reads_avoided      = 0;
++        ssd_refinements_issued = 0;
++        prefill_cold_bypasses  = 0;
++    }
++};
++
++class AproTracker {
++public:
++    struct LayerPlan {
++        int32_t              phys_layer = -1;
++        int32_t              n_hot      = 0;
++        int32_t              n_warm     = 0;
++        int32_t              n_cold     = 0;
++        std::vector<int32_t> hot_experts;
++        std::vector<int32_t> warm_experts;
++        std::vector<int32_t> upgrade_candidates;
++    };
++
++    AproTracker() = default;
++
++    void reset() {
++        active_    = false;
++        n_layers_  = 0;
++        n_experts_ = 0;
++        cfg_       = AproConfig{};
++        stats_.reset();
++        signals_.clear();
++        signals_.shrink_to_fit();
++        layer_steps_.clear();
++        layer_steps_.shrink_to_fit();
++        layer_obs_.clear();
++        layer_obs_.shrink_to_fit();
++        layer_counts_.clear();
++        layer_counts_.shrink_to_fit();
++    }
++
++    // When !cfg.enabled (or invalid dimensions), allocates NOTHING and leaves active() == false.
++    void init(int32_t n_layers, int32_t n_experts, const AproConfig & cfg) {
++        reset();
++        cfg_ = cfg.sanitized();
++        if (!cfg_.enabled || n_layers <= 0 || n_experts <= 0) {
++            return;
++        }
++        const size_t nl = static_cast<size_t>(n_layers);
++        const size_t ne = static_cast<size_t>(n_experts);
++        const size_t total = nl * ne;
++        if (ne != 0u && total / ne != nl) {
++            return;
++        }
++
++        n_layers_  = n_layers;
++        n_experts_ = n_experts;
++        signals_.assign(total, AproExpertSignal{});
++        layer_steps_.assign(nl, 0u);
++        layer_obs_.assign(nl, 0u);
++        layer_counts_.assign(nl, LayerCounts{ 0, 0, n_experts });
++        stats_.cold_count = static_cast<uint64_t>(total);
++        active_ = true;
++    }
++
++    bool active() const {
++        return active_;
++    }
++
++    int32_t n_layers() const {
++        return n_layers_;
++    }
++
++    int32_t n_experts() const {
++        return n_experts_;
++    }
++
++    const AproConfig & config() const {
++        return cfg_;
++    }
++
++    const AproStats & stats() const {
++        return stats_;
++    }
++
++    bool has_dram_base_configured() const {
++        return cfg_.has_base_gguf();
++    }
++
++    size_t allocated_bytes() const {
++        return signals_.capacity() * sizeof(AproExpertSignal) +
++               layer_steps_.capacity() * sizeof(uint64_t) +
++               layer_obs_.capacity() * sizeof(uint64_t) +
++               layer_counts_.capacity() * sizeof(LayerCounts);
++    }
++
++    uint64_t layer_step(int32_t phys_layer) const {
++        if (!active_ || phys_layer < 0 || phys_layer >= n_layers_) {
++            return 0u;
++        }
++        return layer_steps_[static_cast<size_t>(phys_layer)];
++    }
++
++    uint64_t layer_observations(int32_t phys_layer) const {
++        if (!active_ || phys_layer < 0 || phys_layer >= n_layers_) {
++            return 0u;
++        }
++        return layer_obs_[static_cast<size_t>(phys_layer)];
++    }
++
++    int32_t default_vram_budget(int32_t cap = -1) const {
++        if (!active_ || n_experts_ <= 0) {
++            return 0;
++        }
++        const int32_t lim = (cap >= 0) ? std::min<int32_t>(cap, n_experts_) : n_experts_;
++        int32_t want = static_cast<int32_t>(std::floor(
++            static_cast<double>(cfg_.hot_vram_frac) * static_cast<double>(n_experts_)));
++        want = std::max<int32_t>(want, cfg_.min_hot_per_layer);
++        return std::clamp<int32_t>(want, 0, lim);
++    }
++
++    int32_t default_ram_budget(int32_t cap = -1) const {
++        if (!active_ || n_experts_ <= 0) {
++            return 0;
++        }
++        const int32_t lim = (cap >= 0) ? std::min<int32_t>(cap, n_experts_) : n_experts_;
++        const int32_t want = static_cast<int32_t>(std::floor(
++            static_cast<double>(cfg_.warm_ram_frac) * static_cast<double>(n_experts_)));
++        return std::clamp<int32_t>(want, 0, lim);
++    }
++
++    // Lazily decays touched experts using the monotonic logical step counter (clock-free).
++    // If weights == nullptr, assigns uniform weight 1.0f / n_used per selected expert.
++    // Negative and non-finite weights are clamped to 0.0f.
++    void observe(
++            int32_t         phys_layer,
++            const int32_t * experts,
++            const float *   weights,
++            int32_t         n_used,
++            int32_t         n_tokens,
++            bool            is_prefill) {
++        (void) is_prefill;
++        if (!active_ || experts == nullptr || n_used <= 0 || n_tokens <= 0) {
++            return;
++        }
++        if (phys_layer < 0 || phys_layer >= n_layers_) {
++            return;
++        }
++
++        const size_t layer_idx = static_cast<size_t>(phys_layer);
++        const uint64_t cur_step = (layer_steps_[layer_idx] += static_cast<uint64_t>(n_tokens));
++        ++layer_obs_[layer_idx];
++        ++stats_.observations;
++
++        const size_t total = static_cast<size_t>(n_tokens) * static_cast<size_t>(n_used);
++        const float uniform_w = 1.0f / static_cast<float>(n_used);
++        const size_t base = layer_idx * static_cast<size_t>(n_experts_);
++
++        for (size_t i = 0; i < total; ++i) {
++            const int32_t e = experts[i];
++            if (e < 0 || e >= n_experts_) {
++                continue;
++            }
++            float w = uniform_w;
++            if (weights != nullptr) {
++                const float raw = weights[i];
++                w = (std::isfinite(raw) && raw > 0.0f) ? raw : 0.0f;
++            }
++            AproExpertSignal & sig = signals_[base + static_cast<size_t>(e)];
++            apply_decay(sig, cur_step, cfg_.half_life);
++            sig.gate_mass   += w;
++            sig.invocations += 1.0f;
++        }
++    }
++
++    // Two-signal classification for phys_layer:
++    //   1. Precision upgrade via gate-mass share >= theta (theta_prefill / theta_decode),
++    //      capped by vram_budget + ram_budget.
++    //   2. Placement tier among precision-upgraded experts by invocation share desc
++    //      (tie-break: gate_mass desc, expert id asc): top vram_budget -> HotVram,
++    //      next ram_budget -> WarmRam, remainder -> ColdBase.
++    LayerPlan classify_layer(
++            int32_t phys_layer,
++            int32_t vram_budget,
++            int32_t ram_budget,
++            bool    is_prefill) {
++        LayerPlan plan;
++        if (!active_ || phys_layer < 0 || phys_layer >= n_layers_) {
++            return plan;
++        }
++
++        plan.phys_layer = phys_layer;
++        const size_t layer_idx  = static_cast<size_t>(phys_layer);
++        const size_t base       = layer_idx * static_cast<size_t>(n_experts_);
++        const uint64_t cur_step = layer_steps_[layer_idx];
++
++        const int32_t v_budget  = std::clamp<int32_t>(vram_budget, 0, n_experts_);
++        const int32_t r_budget  = std::clamp<int32_t>(ram_budget, 0, n_experts_ - v_budget);
++        const int32_t hp_budget = v_budget + r_budget;
++
++        double total_mass = 0.0;
++        double total_inv  = 0.0;
++        for (int32_t e = 0; e < n_experts_; ++e) {
++            AproExpertSignal & sig = signals_[base + static_cast<size_t>(e)];
++            apply_decay(sig, cur_step, cfg_.half_life);
++            total_mass += static_cast<double>(sig.gate_mass);
++            total_inv  += static_cast<double>(sig.invocations);
++        }
++
++        struct Cand {
++            int32_t expert;
++            double  mass_share;
++            double  inv_share;
++            float   gate_mass;
++            float   invocations;
++        };
++
++        const double theta = static_cast<double>(is_prefill ? cfg_.theta_prefill : cfg_.theta_decode);
++
++        std::vector<Cand> upgraded;
++        std::vector<uint8_t> selected(static_cast<size_t>(n_experts_), 0u);
++        if (hp_budget > 0 && total_mass > 0.0) {
++            upgraded.reserve(static_cast<size_t>(n_experts_));
++            for (int32_t e = 0; e < n_experts_; ++e) {
++                const AproExpertSignal & sig = signals_[base + static_cast<size_t>(e)];
++                if (sig.gate_mass <= 0.0f) {
++                    continue;
++                }
++                const double s_m = static_cast<double>(sig.gate_mass) / total_mass;
++                if (s_m >= theta) {
++                    const double s_f = (total_inv > 0.0)
++                        ? (static_cast<double>(sig.invocations) / total_inv)
++                        : 0.0;
++                    upgraded.push_back({ e, s_m, s_f, sig.gate_mass, sig.invocations });
++                }
++            }
++            if (static_cast<int32_t>(upgraded.size()) > hp_budget) {
++                std::sort(upgraded.begin(), upgraded.end(), [](const Cand & a, const Cand & b) {
++                    if (a.mass_share != b.mass_share) { return a.mass_share > b.mass_share; }
++                    if (a.inv_share != b.inv_share)   { return a.inv_share > b.inv_share; }
++                    return a.expert < b.expert;
++                });
++                upgraded.resize(static_cast<size_t>(hp_budget));
++            }
++            for (const Cand & c : upgraded) {
++                selected[static_cast<size_t>(c.expert)] = 1u;
++            }
++        }
++
++        // Enforce optional min_hot_per_layer floor when vram_budget allows and observed experts exist.
++        const int32_t min_hot = std::min<int32_t>(v_budget, cfg_.min_hot_per_layer);
++        if (min_hot > static_cast<int32_t>(upgraded.size()) && (total_inv > 0.0 || total_mass > 0.0)) {
++            std::vector<Cand> extra;
++            for (int32_t e = 0; e < n_experts_; ++e) {
++                if (selected[static_cast<size_t>(e)] != 0u) {
++                    continue;
++                }
++                const AproExpertSignal & sig = signals_[base + static_cast<size_t>(e)];
++                if (sig.invocations <= 0.0f && sig.gate_mass <= 0.0f) {
++                    continue;
++                }
++                const double s_m = (total_mass > 0.0) ? (static_cast<double>(sig.gate_mass) / total_mass) : 0.0;
++                const double s_f = (total_inv > 0.0)  ? (static_cast<double>(sig.invocations) / total_inv) : 0.0;
++                extra.push_back({ e, s_m, s_f, sig.gate_mass, sig.invocations });
++            }
++            std::sort(extra.begin(), extra.end(), [](const Cand & a, const Cand & b) {
++                if (a.inv_share != b.inv_share) { return a.inv_share > b.inv_share; }
++                if (a.gate_mass != b.gate_mass) { return a.gate_mass > b.gate_mass; }
++                return a.expert < b.expert;
++            });
++            const size_t need = static_cast<size_t>(min_hot) - upgraded.size();
++            const size_t take = std::min<size_t>(need, extra.size());
++            for (size_t i = 0; i < take; ++i) {
++                upgraded.push_back(extra[i]);
++                selected[static_cast<size_t>(extra[i].expert)] = 1u;
++            }
++        }
++
++        // Signal 2: placement ranking by invocation share desc, gate_mass desc, expert id asc.
++        std::sort(upgraded.begin(), upgraded.end(), [](const Cand & a, const Cand & b) {
++            if (a.inv_share != b.inv_share) { return a.inv_share > b.inv_share; }
++            if (a.gate_mass != b.gate_mass) { return a.gate_mass > b.gate_mass; }
++            return a.expert < b.expert;
++        });
++
++        std::vector<AproTier> next_tiers(static_cast<size_t>(n_experts_), AproTier::ColdBase);
++        const size_t n_hot_u  = std::min<size_t>(upgraded.size(), static_cast<size_t>(v_budget));
++        const size_t n_warm_u = std::min<size_t>(upgraded.size() - n_hot_u, static_cast<size_t>(r_budget));
++
++        plan.hot_experts.reserve(n_hot_u);
++        plan.warm_experts.reserve(n_warm_u);
++
++        for (size_t i = 0; i < n_hot_u; ++i) {
++            const int32_t e = upgraded[i].expert;
++            next_tiers[static_cast<size_t>(e)] = AproTier::HotVram;
++            plan.hot_experts.push_back(e);
++        }
++        for (size_t i = 0; i < n_warm_u; ++i) {
++            const int32_t e = upgraded[n_hot_u + i].expert;
++            next_tiers[static_cast<size_t>(e)] = AproTier::WarmRam;
++            plan.warm_experts.push_back(e);
++        }
++
++        plan.n_hot  = static_cast<int32_t>(n_hot_u);
++        plan.n_warm = static_cast<int32_t>(n_warm_u);
++        plan.n_cold = n_experts_ - plan.n_hot - plan.n_warm;
++
++        // Top newly-promoted candidates (ColdBase -> HotVram/WarmRam) capped by max_upgrade_per_step.
++        const size_t max_up = static_cast<size_t>(cfg_.max_upgrade_per_step);
++        if (max_up > 0u) {
++            plan.upgrade_candidates.reserve(std::min<size_t>(n_hot_u + n_warm_u, max_up));
++            for (size_t i = 0; i < n_hot_u + n_warm_u && plan.upgrade_candidates.size() < max_up; ++i) {
++                const int32_t e = upgraded[i].expert;
++                if (signals_[base + static_cast<size_t>(e)].tier == AproTier::ColdBase) {
++                    plan.upgrade_candidates.push_back(e);
++                }
++            }
++        }
++
++        for (int32_t e = 0; e < n_experts_; ++e) {
++            signals_[base + static_cast<size_t>(e)].tier = next_tiers[static_cast<size_t>(e)];
++        }
++
++        LayerCounts & prev = layer_counts_[layer_idx];
++        stats_.hot_count  = stats_.hot_count  - static_cast<uint64_t>(prev.hot)  + static_cast<uint64_t>(plan.n_hot);
++        stats_.warm_count = stats_.warm_count - static_cast<uint64_t>(prev.warm) + static_cast<uint64_t>(plan.n_warm);
++        stats_.cold_count = stats_.cold_count - static_cast<uint64_t>(prev.cold) + static_cast<uint64_t>(plan.n_cold);
++        prev = { plan.n_hot, plan.n_warm, plan.n_cold };
++        ++stats_.reclassifications;
++
++        return plan;
++    }
++
++    // Pure const query: returns lazily-decayed copy of expert signal at current layer step.
++    AproExpertSignal signal_of(int32_t phys_layer, int32_t expert) const {
++        if (!active_ || phys_layer < 0 || phys_layer >= n_layers_ || expert < 0 || expert >= n_experts_) {
++            return AproExpertSignal{};
++        }
++        AproExpertSignal copy = signals_[index_of(phys_layer, expert)];
++        apply_decay(copy, layer_steps_[static_cast<size_t>(phys_layer)], cfg_.half_life);
++        return copy;
++    }
++
++    AproTier tier_of(int32_t phys_layer, int32_t expert) const {
++        if (!active_ || phys_layer < 0 || phys_layer >= n_layers_ || expert < 0 || expert >= n_experts_) {
++            return AproTier::ColdBase;
++        }
++        return signals_[index_of(phys_layer, expert)].tier;
++    }
++
++    // Pure const NVMe skip decision (fail-closed when inactive, out-of-range, or !has_dram_base).
++    bool should_skip_nvme_refinement(
++            int32_t phys_layer,
++            int32_t expert,
++            bool    is_prefill,
++            bool    has_dram_base) const {
++        (void) is_prefill;
++        if (!active_ || !has_dram_base) {
++            return false;
++        }
++        if (phys_layer < 0 || phys_layer >= n_layers_ || expert < 0 || expert >= n_experts_) {
++            return false;
++        }
++        return tier_of(phys_layer, expert) == AproTier::ColdBase;
++    }
++
++    // Convenience overload using configured base_gguf_path presence (fail-closed when empty).
++    bool should_skip_nvme_refinement(
++            int32_t phys_layer,
++            int32_t expert,
++            bool    is_prefill) const {
++        return should_skip_nvme_refinement(phys_layer, expert, is_prefill, cfg_.has_base_gguf());
++    }
++
++    // Explicit stats accounting helper paired with pure should_skip_nvme_refinement().
++    bool record_decision(
++            int32_t phys_layer,
++            int32_t expert,
++            bool    is_prefill,
++            bool    has_dram_base) {
++        if (!active_ || phys_layer < 0 || phys_layer >= n_layers_ || expert < 0 || expert >= n_experts_) {
++            return false;
++        }
++        const bool skip = should_skip_nvme_refinement(phys_layer, expert, is_prefill, has_dram_base);
++        if (skip) {
++            ++stats_.ssd_reads_avoided;
++            if (is_prefill) {
++                ++stats_.prefill_cold_bypasses;
++            }
++        } else {
++            ++stats_.ssd_refinements_issued;
++        }
++        return skip;
++    }
++
++    static float decay_factor(uint64_t dt, float half_life) {
++        if (dt == 0u) {
++            return 1.0f;
++        }
++        constexpr double kLn2 = 0.693147180559945309417232121458176568;
++        const double hl = static_cast<double>(detail::apro_clamp_finite(half_life, 128.0f, 1.0f, 1e6f));
++        const double exponent = -kLn2 * static_cast<double>(dt) / hl;
++        if (exponent < -80.0) {
++            return 0.0f;
++        }
++        return static_cast<float>(std::exp(exponent));
++    }
++
++private:
++    struct LayerCounts {
++        int32_t hot  = 0;
++        int32_t warm = 0;
++        int32_t cold = 0;
++    };
++
++    size_t index_of(int32_t phys_layer, int32_t expert) const {
++        return static_cast<size_t>(phys_layer) * static_cast<size_t>(n_experts_) + static_cast<size_t>(expert);
++    }
++
++    static void apply_decay(AproExpertSignal & sig, uint64_t cur_step, float half_life) {
++        if (cur_step <= sig.last_step) {
++            return;
++        }
++        const uint64_t dt = cur_step - sig.last_step;
++        if (sig.gate_mass > 0.0f || sig.invocations > 0.0f) {
++            const float f = decay_factor(dt, half_life);
++            sig.gate_mass   *= f;
++            sig.invocations *= f;
++            if (sig.gate_mass < 1e-30f) {
++                sig.gate_mass = 0.0f;
++            }
++            if (sig.invocations < 1e-30f) {
++                sig.invocations = 0.0f;
++            }
++        }
++        sig.last_step = cur_step;
++    }
++
++    bool                          active_    = false;
++    int32_t                       n_layers_  = 0;
++    int32_t                       n_experts_ = 0;
++    AproConfig                    cfg_;
++    AproStats                     stats_;
++    std::vector<AproExpertSignal> signals_;
++    std::vector<uint64_t>         layer_steps_;
++    std::vector<uint64_t>         layer_obs_;
++    std::vector<LayerCounts>      layer_counts_;
++};
++
++} // namespace chonk
 diff --git a/src/chonk/chonk-a03-avx512.cpp b/src/chonk/chonk-a03-avx512.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..810bb43eab3ac0f17bdce01cba5300d10bc3e37e
@@ -49453,6 +50140,221 @@ index 0000000000000000000000000000000000000000..7c5ddffec302c228275a9b78ebfce7b3
 +    // (preserves a 4 GiB OS margin; returns 0 if usable RAM < 512 MiB).
 +    static size_t compute_auto_budget(const std::vector<RowDesc> & unpinned_looped_rows,
 +            int32_t n_expert_used, size_t free_ram_bytes);
++};
++
++} // namespace chonk
+diff --git a/src/chonk/loop-early-exit.h b/src/chonk/loop-early-exit.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc8093dada2351a126f2077851bf033850d3c1bb
+--- /dev/null
++++ b/src/chonk/loop-early-exit.h
+@@ -0,0 +1,209 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <limits>
++
++namespace chonk {
++
++enum class LoopExitMode : uint8_t { Off = 0, MoeOnly = 1, FullCycle = 2 };
++
++struct LoopExitConfig {
++    bool enabled = false;
++    LoopExitMode mode = LoopExitMode::MoeOnly;
++    float beta_thresh = 0.08f;
++    int32_t skip_layers = 0;
++    bool allow_prefill = false;
++    float max_mean_kld = 0.05f;
++    float max_single_kld = 0.15f;
++    int32_t kld_window = 8;
++    int32_t shadow_interval = 64;
++
++    void normalize() {
++        beta_thresh = std::isfinite(beta_thresh) ? std::clamp(beta_thresh, 0.0f, 1.0f) : 0.08f;
++        skip_layers = (std::max)(int32_t(0), skip_layers);
++        max_mean_kld = std::isfinite(max_mean_kld) ? std::clamp(max_mean_kld, 0.0f, 0.05f) : 0.05f;
++        max_single_kld = std::isfinite(max_single_kld) ? std::clamp(max_single_kld, 0.0f, 0.15f) : 0.15f;
++        kld_window = std::clamp<int32_t>(kld_window, 1, 64);
++        shadow_interval = std::clamp<int32_t>(shadow_interval, 1, 4096);
++    }
++
++    static LoopExitConfig from_env() {
++        const auto flag = [](const char * name) {
++            const char * s = std::getenv(name);
++            return s && std::strcmp(s, "1") == 0;
++        };
++        const auto integer = [](const char * name, int32_t fallback) {
++            const char * s = std::getenv(name);
++            char * end = nullptr;
++            const long value = s ? std::strtol(s, &end, 10) : 0;
++            return s && end != s && !*end ? int32_t(std::clamp<long>(value, INT32_MIN, INT32_MAX)) : fallback;
++        };
++        const auto number = [](const char * name, float fallback) {
++            const char * s = std::getenv(name);
++            char * end = nullptr;
++            const float value = s ? std::strtof(s, &end) : 0;
++            return s && end != s && !*end && std::isfinite(value) ? value : fallback;
++        };
++
++        LoopExitConfig cfg;
++        cfg.enabled = flag("CHONK_GLM_LOOP_EXIT");
++        const char * mode = std::getenv("CHONK_GLM_LOOP_EXIT_MODE");
++        if (mode && std::strcmp(mode, "moe_only") != 0) {
++            cfg.mode = std::strcmp(mode, "full_cycle") == 0 ? LoopExitMode::FullCycle : LoopExitMode::Off;
++        }
++        cfg.allow_prefill = flag("CHONK_GLM_LOOP_EXIT_PREFILL");
++        cfg.skip_layers = integer("CHONK_GLM_LOOP_EXIT_LAYERS", cfg.skip_layers);
++        cfg.beta_thresh = number("CHONK_GLM_LOOP_EXIT_BETA_THRESH", cfg.beta_thresh);
++        cfg.max_mean_kld = number("CHONK_GLM_LOOP_EXIT_MAX_KLD", cfg.max_mean_kld);
++        cfg.max_single_kld = number("CHONK_GLM_LOOP_EXIT_MAX_SINGLE_KLD", cfg.max_single_kld);
++        cfg.kld_window = integer("CHONK_GLM_LOOP_EXIT_KLD_WINDOW", cfg.kld_window);
++        cfg.shadow_interval = integer("CHONK_GLM_LOOP_EXIT_SHADOW_INTERVAL", cfg.shadow_interval);
++        cfg.normalize();
++        return cfg;
++    }
++};
++
++struct LoopExitDecision {
++    bool skip_moe = false;
++    bool skip_attn = false;
++    bool is_shadow_step = false;
++    int32_t first_skipped_cycle2_offset = -1;
++
++    bool should_skip_moe(int32_t cycle2_offset) const {
++        return skip_moe && cycle2_offset >= first_skipped_cycle2_offset;
++    }
++
++    bool should_skip_attn(int32_t cycle2_offset) const {
++        return skip_attn && cycle2_offset >= first_skipped_cycle2_offset;
++    }
++};
++
++struct LoopExitStats {
++    uint64_t tokens_seen = 0;
++    uint64_t tokens_exited = 0;
++    uint64_t layers_skipped = 0;
++    uint64_t shadow_checks = 0;
++    double last_kld = 0;
++    double mean_kld = 0;
++    bool latched_off = false;
++};
++
++class LoopExitController {
++public:
++    explicit LoopExitController(LoopExitConfig config = {}) : cfg(config) {
++        cfg.normalize();
++    }
++
++    bool active() const {
++        return cfg.enabled && !state.latched_off && cfg.mode != LoopExitMode::Off;
++    }
++
++    const LoopExitStats & stats() const { return state; }
++
++    void reset() {
++        state = {};
++        step_count = 0;
++        next = 0;
++        filled = 0;
++    }
++
++    // Shape policy only. It cannot enforce a runtime beta gate or KLD latch.
++    static LoopExitDecision decide_static(const LoopExitConfig & cfg, int32_t n_tokens, int32_t loop_width) {
++        if (!cfg.enabled || cfg.mode == LoopExitMode::Off || n_tokens <= 0 || loop_width <= 0 ||
++                (n_tokens != 1 && (!cfg.allow_prefill || cfg.mode == LoopExitMode::FullCycle))) {
++            return {};
++        }
++        const int32_t first = cfg.skip_layers > 0 && cfg.skip_layers < loop_width ? loop_width - cfg.skip_layers : 0;
++        return {true, cfg.mode == LoopExitMode::FullCycle, false, first};
++    }
++
++    LoopExitDecision decide(int32_t n_tokens, int32_t loop_width, float observed_beta_mean = -1.0f) {
++        if (!active() || loop_width <= 0 || n_tokens <= 0) {
++            return {};
++        }
++        state.tokens_seen += n_tokens;
++        // Fail closed on unmeasured (-1.0f), negative, non-finite, or above-threshold beta
++        // BEFORE advancing shadow-step scheduling so non-exiting tokens never trigger shadow checks.
++        if (!std::isfinite(observed_beta_mean) || observed_beta_mean < 0.0f || observed_beta_mean > cfg.beta_thresh) {
++            return {};
++        }
++        const auto d = decide_static(cfg, n_tokens, loop_width);
++        if (!d.skip_moe) {
++            return {};
++        }
++        if (n_tokens == 1 && ++step_count % cfg.shadow_interval == 0) {
++            return {false, false, true, -1};
++        }
++        state.tokens_exited += n_tokens;
++        state.layers_skipped += loop_width - d.first_skipped_cycle2_offset;
++        return d;
++    }
++
++    bool observe_shadow_kld(double kld) {
++        if (!active()) {
++            return false;
++        }
++        ++state.shadow_checks;
++        state.last_kld = kld;
++        if (!std::isfinite(kld) || kld < 0) {
++            state.latched_off = true;
++            return false;
++        }
++        window[next] = kld;
++        next = (next + 1) % cfg.kld_window;
++        filled = (std::min)(filled + 1, cfg.kld_window);
++        double sum = 0;
++        for (int32_t i = 0; i < filled; ++i) {
++            sum += window[i];
++        }
++        state.mean_kld = sum / filled;
++        state.latched_off = kld > cfg.max_single_kld || (filled == cfg.kld_window && state.mean_kld > cfg.max_mean_kld);
++        return !state.latched_off;
++    }
++
++    static double compute_logit_kld(const float * exact_logits, const float * approx_logits, size_t n_vocab) {
++        constexpr double invalid = std::numeric_limits<double>::quiet_NaN();
++        if (!exact_logits || !approx_logits || !n_vocab) {
++            return invalid;
++        }
++        double p_max = exact_logits[0];
++        double q_max = approx_logits[0];
++        for (size_t i = 0; i < n_vocab; ++i) {
++            if (!std::isfinite(exact_logits[i]) || !std::isfinite(approx_logits[i])) {
++                return invalid;
++            }
++            p_max = (std::max)(p_max, double(exact_logits[i]));
++            q_max = (std::max)(q_max, double(approx_logits[i]));
++        }
++        // Normalize in shifted coordinates to avoid subtracting large log partition functions.
++        double p_sum = 0;
++        double q_sum = 0;
++        double weighted_delta = 0;
++        for (size_t i = 0; i < n_vocab; ++i) {
++            const double p = exact_logits[i] - p_max;
++            const double q = approx_logits[i] - q_max;
++            const double weight = std::exp(p);
++            p_sum += weight;
++            q_sum += std::exp(q);
++            weighted_delta += weight * (p - q);
++        }
++        const double kld = weighted_delta / p_sum + std::log(q_sum / p_sum);
++        return std::isfinite(kld) ? (std::max)(0.0, kld) : invalid;
++    }
++
++private:
++    LoopExitConfig cfg;
++    LoopExitStats state;
++    uint64_t step_count = 0;
++    std::array<double, 64> window{};
++    int32_t next = 0;
++    int32_t filled = 0;
 +};
 +
 +} // namespace chonk
@@ -77900,10 +78802,10 @@ index 0000000000000000000000000000000000000000..315306ba5dde80692ccd421cc5fa6424
 +endif()
 diff --git a/tests/chonk/CMakeLists.txt b/tests/chonk/CMakeLists.txt
 new file mode 100644
-index 0000000000000000000000000000000000000000..233c34c58e3cd931f2d82ed0596a2bac7b81b193
+index 0000000000000000000000000000000000000000..d74c8f439bb12301b0e40aacbf0ef278214b35e7
 --- /dev/null
 +++ b/tests/chonk/CMakeLists.txt
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,367 @@
 +# All chonk tests. tests/CMakeLists.txt only has the add_subdirectory line, so a lane of v3.0 adds its tests in a new
 +# file here, 2a.cmake to 2e.cmake and 3a.cmake, and changes nothing else.
 +# The functions llama_build, llama_test and llama_build_and_test come from ../CMakeLists.txt.
@@ -78261,6 +79163,16 @@ index 0000000000000000000000000000000000000000..233c34c58e3cd931f2d82ed0596a2bac
 +llama_build_and_test(test-chonk-issue7-fixes.cpp LABEL main)
 +target_include_directories(test-chonk-issue7-fixes PRIVATE ${PROJECT_SOURCE_DIR}/src)
 +set_tests_properties(test-chonk-issue7-fixes PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1;CHONK_HY4_SHORT_INDEXER_SKIP=1")
++
++# Wave A3 Part 1: APRO-MoE (arXiv:2612.16084) two-signal routing policy & mixed-precision tiering (CPU only)
++llama_build_and_test(test-chonk-apro-moe.cpp LABEL main)
++target_include_directories(test-chonk-apro-moe PRIVATE ${PROJECT_SOURCE_DIR}/src)
++set_tests_properties(test-chonk-apro-moe PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
++
++# Wave A3 Part 2: KLD-gated GLM-5.4 loop-cycle early exit controller & shadow watchdog (CPU only)
++llama_build_and_test(test-chonk-loop-exit.cpp LABEL main)
++target_include_directories(test-chonk-loop-exit PRIVATE ${PROJECT_SOURCE_DIR}/src)
++set_tests_properties(test-chonk-loop-exit PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
 diff --git a/tests/chonk/chat-parity.h b/tests/chonk/chat-parity.h
 new file mode 100644
 index 0000000000000000000000000000000000000000..25ea84262bde8bbb32f233a494ad98fc413ca270
@@ -79210,6 +80122,585 @@ index 0000000000000000000000000000000000000000..cf78e4f19d57f01ca66880dbcaf0425c
 +    const double nvme = 0.1 * (1.0 - cfg.alpha_down);
 +    const double next = 1.0 + cfg.rho_hit + (0.3 - nvme) * cfg.beta_h2d + nvme * cfg.beta_nvme;
 +    assert(std::abs(p.verify_cost(1) - next) < 1e-9);
++}
+diff --git a/tests/chonk/test-chonk-apro-moe.cpp b/tests/chonk/test-chonk-apro-moe.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8db5a6024b63256f9dd2c8a6d9cfa0b3a32d5b2
+--- /dev/null
++++ b/tests/chonk/test-chonk-apro-moe.cpp
+@@ -0,0 +1,573 @@
++// Wave A3 Part 1: APRO-MoE (arXiv:2612.16084) standalone C++17 CPU unit tests.
++// Covers:
++// 1. Default-OFF (CHONK_APRO_MOE=0): zero allocations, active()==false, never skips NVMe, env round-trip.
++// 2. Two-signal separation: rare high-mass expert -> WarmRam, frequent moderate-mass -> HotVram, low-mass -> ColdBase.
++// 3. Exponential half-life decay exactness across dt = half_life (0.5 within 1e-5) + topic shift forgetting.
++// 4. Prefill (theta_prefill=0.015) vs decode (theta_decode=0.010) threshold boundaries (0.0149/0.0151, 0.0099/0.0101).
++// 5. Budget clamping (vram=0, ram=0, max_upgrade_per_step, invalid/NaN/negative weights, null weights, OOB indices).
++// 6. Deterministic tie-breaking & fail-closed base_gguf_path (has_dram_base==false never skips NVMe).
++
++#include "chonk/apro-moe.h"
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <limits>
++#include <string>
++#include <vector>
++
++using namespace chonk;
++
++namespace {
++
++int g_checks = 0;
++
++void check_fail(const char * expr, const char * file, int line) {
++    std::fprintf(stderr, "FAIL: %s (%s:%d)\n", expr, file, line);
++    std::exit(1);
++}
++
++#define CHECK(cond) do { ++g_checks; if (!(cond)) { check_fail(#cond, __FILE__, __LINE__); } } while (0)
++
++void set_env_var(const char * name, const char * val) {
++#ifdef _MSC_VER
++    _putenv_s(name, val ? val : "");
++#else
++    if (val && *val) {
++        setenv(name, val, 1);
++    } else {
++        unsetenv(name);
++    }
++#endif
++}
++
++void clear_apro_env() {
++    set_env_var("CHONK_APRO_MOE", nullptr);
++    set_env_var("CHONK_APRO_HALF_LIFE", nullptr);
++    set_env_var("CHONK_APRO_THETA_PREFILL", nullptr);
++    set_env_var("CHONK_APRO_THETA_DECODE", nullptr);
++    set_env_var("CHONK_APRO_HOT_FRAC", nullptr);
++    set_env_var("CHONK_APRO_WARM_FRAC", nullptr);
++    set_env_var("CHONK_APRO_MIN_HOT", nullptr);
++    set_env_var("CHONK_APRO_MAX_UPGRADE", nullptr);
++    set_env_var("CHONK_APRO_BASE_GGUF", nullptr);
++}
++
++void test_default_off_zero_alloc_and_env() {
++    clear_apro_env();
++
++    const AproConfig def = AproConfig::from_env();
++    CHECK(!def.enabled);
++    CHECK(std::fabs(def.half_life - 128.0f) < 1e-6f);
++    CHECK(std::fabs(def.theta_prefill - 0.015f) < 1e-6f);
++    CHECK(std::fabs(def.theta_decode - 0.010f) < 1e-6f);
++    CHECK(std::fabs(def.hot_vram_frac - 0.25f) < 1e-6f);
++    CHECK(std::fabs(def.warm_ram_frac - 0.50f) < 1e-6f);
++    CHECK(def.min_hot_per_layer == 0);
++    CHECK(def.max_upgrade_per_step == 32);
++    CHECK(def.base_gguf_path.empty());
++    CHECK(!def.has_base_gguf());
++
++    AproTracker tracker;
++    CHECK(!tracker.active());
++    CHECK(tracker.allocated_bytes() == 0u);
++
++    // init() with default OFF config must allocate ZERO memory and remain inactive.
++    tracker.init(64, 256, def);
++    CHECK(!tracker.active());
++    CHECK(tracker.allocated_bytes() == 0u);
++    CHECK(tracker.n_layers() == 0);
++    CHECK(tracker.n_experts() == 0);
++
++    // Operations while inactive are safe no-ops and never skip NVMe.
++    const int32_t ids[2] = { 0, 1 };
++    const float   ws[2]  = { 0.6f, 0.4f };
++    tracker.observe(0, ids, ws, 2, 1, false);
++    const auto plan = tracker.classify_layer(0, 4, 8, false);
++    CHECK(plan.phys_layer == -1);
++    CHECK(plan.n_hot == 0 && plan.n_warm == 0 && plan.n_cold == 0);
++    CHECK(!tracker.should_skip_nvme_refinement(0, 0, false, true));
++    CHECK(!tracker.should_skip_nvme_refinement(0, 0, true, true));
++    CHECK(!tracker.record_decision(0, 0, false, true));
++    CHECK(tracker.stats().observations == 0u);
++    CHECK(tracker.stats().reclassifications == 0u);
++    CHECK(tracker.stats().ssd_reads_avoided == 0u);
++    CHECK(tracker.stats().ssd_refinements_issued == 0u);
++
++    // Explicit CHONK_APRO_MOE=0 stays OFF and does NOT parse secondary vars or allocate base_gguf_path.
++    set_env_var("CHONK_APRO_MOE", "0");
++    set_env_var("CHONK_APRO_BASE_GGUF", "/models/should-not-parse.gguf");
++    const AproConfig disabled_cfg = AproConfig::from_env();
++    CHECK(!disabled_cfg.enabled);
++    CHECK(disabled_cfg.base_gguf_path.empty());
++    CHECK(!disabled_cfg.has_base_gguf());
++
++    // Environment round-trip + safety clamping.
++    set_env_var("CHONK_APRO_MOE", "1");
++    set_env_var("CHONK_APRO_HALF_LIFE", "0.25");     // clamped to 1.0
++    set_env_var("CHONK_APRO_THETA_PREFILL", "1.50"); // clamped to 1.0
++    set_env_var("CHONK_APRO_THETA_DECODE", "-0.2");  // clamped to 0.0
++    set_env_var("CHONK_APRO_HOT_FRAC", "0.30");
++    set_env_var("CHONK_APRO_WARM_FRAC", "0.40");
++    set_env_var("CHONK_APRO_MIN_HOT", "2");
++    set_env_var("CHONK_APRO_MAX_UPGRADE", "8");
++    set_env_var("CHONK_APRO_BASE_GGUF", "/models/base-iq2.gguf");
++
++    const AproConfig env_cfg = AproConfig::from_env();
++    CHECK(env_cfg.enabled);
++    CHECK(std::fabs(env_cfg.half_life - 1.0f) < 1e-6f);
++    CHECK(std::fabs(env_cfg.theta_prefill - 1.0f) < 1e-6f);
++    CHECK(std::fabs(env_cfg.theta_decode - 0.0f) < 1e-6f);
++    CHECK(std::fabs(env_cfg.hot_vram_frac - 0.30f) < 1e-6f);
++    CHECK(std::fabs(env_cfg.warm_ram_frac - 0.40f) < 1e-6f);
++    CHECK(env_cfg.min_hot_per_layer == 2);
++    CHECK(env_cfg.max_upgrade_per_step == 8);
++    CHECK(env_cfg.base_gguf_path == "/models/base-iq2.gguf");
++    CHECK(env_cfg.has_base_gguf());
++
++    clear_apro_env();
++    std::printf("test_default_off_zero_alloc_and_env: OK\n");
++}
++
++void test_two_signal_separation() {
++    AproConfig cfg;
++    cfg.enabled       = true;
++    cfg.half_life     = 128.0f;
++    cfg.theta_prefill = 0.015f;
++    cfg.theta_decode  = 0.010f;
++    cfg.base_gguf_path = "/tmp/base.gguf";
++
++    // Case 1: Expert A (rare, weight 0.90) vs Expert B (frequent, weight 0.40) vs Expert C (rare, weight 0.002).
++    {
++        AproTracker tracker;
++        tracker.init(1, 8, cfg);
++        CHECK(tracker.active());
++        CHECK(tracker.allocated_bytes() > 0u);
++
++        const int32_t exp_a = 0;
++        const int32_t exp_b = 1;
++        const int32_t exp_c = 2;
++
++        const float w_a = 0.90f;
++        const float w_b = 0.40f;
++        const float w_c = 0.002f;
++
++        // Expert B invoked 10 times at moderate weight 0.40.
++        for (int i = 0; i < 10; ++i) {
++            tracker.observe(0, &exp_b, &w_b, 1, 1, false);
++        }
++        // Expert A invoked once with huge weight 0.90.
++        tracker.observe(0, &exp_a, &w_a, 1, 1, false);
++        // Expert C invoked once with tiny weight 0.002.
++        tracker.observe(0, &exp_c, &w_c, 1, 1, false);
++
++        const auto plan = tracker.classify_layer(0, /*vram_budget=*/1, /*ram_budget=*/2, /*is_prefill=*/false);
++        CHECK(plan.n_hot == 1);
++        CHECK(plan.n_warm == 1);
++        CHECK(plan.n_cold == 6);
++        CHECK(tracker.tier_of(0, exp_b) == AproTier::HotVram);
++        CHECK(tracker.tier_of(0, exp_a) == AproTier::WarmRam);
++        CHECK(tracker.tier_of(0, exp_c) == AproTier::ColdBase);
++
++        CHECK(!tracker.should_skip_nvme_refinement(0, exp_b, false, true));
++        CHECK(!tracker.should_skip_nvme_refinement(0, exp_a, false, true));
++        CHECK(tracker.should_skip_nvme_refinement(0, exp_c, false, true));
++    }
++
++    // Case 2: Strict inversion test where A has HIGHER total decayed gate mass than B,
++    // yet B has higher invocation share -> B STILL gets HotVram and A gets WarmRam!
++    {
++        AproTracker tracker;
++        tracker.init(1, 8, cfg);
++
++        const int32_t exp_a = 4;
++        const int32_t exp_b = 3;
++        const int32_t exp_c = 5;
++
++        const float w_a = 0.90f;  // 1 call -> gate_mass = 0.90
++        const float w_b = 0.15f;  // 5 calls -> gate_mass ~ 0.74 < 0.90, invocations ~ 4.95 >> 1.0
++        const float w_c = 0.002f; // 1 call -> share ~ 0.0012 < 0.010
++
++        for (int i = 0; i < 5; ++i) {
++            tracker.observe(0, &exp_b, &w_b, 1, 1, false);
++        }
++        tracker.observe(0, &exp_a, &w_a, 1, 1, false);
++        tracker.observe(0, &exp_c, &w_c, 1, 1, false);
++
++        const auto sig_a = tracker.signal_of(0, exp_a);
++        const auto sig_b = tracker.signal_of(0, exp_b);
++        CHECK(sig_a.gate_mass > sig_b.gate_mass);
++        CHECK(sig_b.invocations > sig_a.invocations);
++
++        const auto plan = tracker.classify_layer(0, /*vram_budget=*/1, /*ram_budget=*/1, /*is_prefill=*/false);
++        CHECK(plan.n_hot == 1);
++        CHECK(plan.n_warm == 1);
++        CHECK(plan.n_cold == 6);
++        CHECK(tracker.tier_of(0, exp_b) == AproTier::HotVram);
++        CHECK(tracker.tier_of(0, exp_a) == AproTier::WarmRam);
++        CHECK(tracker.tier_of(0, exp_c) == AproTier::ColdBase);
++    }
++
++    std::printf("test_two_signal_separation: OK\n");
++}
++
++void test_exponential_decay_and_topic_shift() {
++    AproConfig cfg;
++    cfg.enabled      = true;
++    cfg.half_life    = 128.0f;
++    cfg.theta_decode = 0.010f;
++
++    // 1. Exact half-life factor check across dt = half_life and dt = 2 * half_life.
++    CHECK(std::fabs(AproTracker::decay_factor(0u, 128.0f) - 1.0f) < 1e-6f);
++    CHECK(std::fabs(AproTracker::decay_factor(128u, 128.0f) - 0.5f) < 1e-6f);
++    CHECK(std::fabs(AproTracker::decay_factor(256u, 128.0f) - 0.25f) < 1e-6f);
++
++    AproTracker tracker;
++    tracker.init(1, 8, cfg);
++
++    const int32_t e0 = 0;
++    const int32_t e1 = 1;
++    const float w1 = 1.0f;
++
++    // Step 1: observe expert 0 once.
++    tracker.observe(0, &e0, &w1, 1, 1, false);
++    CHECK(tracker.layer_step(0) == 1u);
++
++    // Advance exactly dt = 128 steps by observing expert 1.
++    for (int i = 0; i < 128; ++i) {
++        tracker.observe(0, &e1, &w1, 1, 1, false);
++    }
++    CHECK(tracker.layer_step(0) == 129u);
++
++    const auto s0_hl1 = tracker.signal_of(0, e0);
++    CHECK(std::fabs(s0_hl1.gate_mass - 0.5f) < 1e-5f);
++    CHECK(std::fabs(s0_hl1.invocations - 0.5f) < 1e-5f);
++
++    // Advance another 128 steps via a single multi-token batch (n_tokens = 128).
++    std::vector<int32_t> batch_ids(128, e1);
++    std::vector<float>   batch_w(128, 1.0f);
++    tracker.observe(0, batch_ids.data(), batch_w.data(), 1, 128, true);
++    CHECK(tracker.layer_step(0) == 257u);
++
++    const auto s0_hl2 = tracker.signal_of(0, e0);
++    CHECK(std::fabs(s0_hl2.gate_mass - 0.25f) < 1e-5f);
++    CHECK(std::fabs(s0_hl2.invocations - 0.25f) < 1e-5f);
++
++    // 2. Topic shift: old hot experts {0, 1} must be forgotten cleanly after topic shifts to {6, 7}.
++    AproTracker shift_tracker;
++    shift_tracker.init(2, 8, cfg);
++
++    const int32_t topic_a[2] = { 0, 1 };
++    const int32_t topic_b[2] = { 6, 7 };
++    const float   pair_w[2]  = { 0.5f, 0.5f };
++
++    for (int t = 0; t < 200; ++t) {
++        shift_tracker.observe(0, topic_a, pair_w, 2, 1, false);
++    }
++    const auto p1 = shift_tracker.classify_layer(0, 2, 2, false);
++    CHECK(p1.n_hot == 2 && p1.n_warm == 0 && p1.n_cold == 6);
++    CHECK(shift_tracker.tier_of(0, 0) == AproTier::HotVram);
++    CHECK(shift_tracker.tier_of(0, 1) == AproTier::HotVram);
++    CHECK(shift_tracker.tier_of(0, 6) == AproTier::ColdBase);
++    CHECK(shift_tracker.tier_of(0, 7) == AproTier::ColdBase);
++
++    // Shift topic for 2000 steps (~15.6 half-lives -> old signal < 2e-5 of original).
++    for (int t = 0; t < 2000; ++t) {
++        shift_tracker.observe(0, topic_b, pair_w, 2, 1, false);
++    }
++    const auto p2 = shift_tracker.classify_layer(0, 2, 2, false);
++    CHECK(p2.n_hot == 2 && p2.n_warm == 0 && p2.n_cold == 6);
++    CHECK(shift_tracker.tier_of(0, 6) == AproTier::HotVram);
++    CHECK(shift_tracker.tier_of(0, 7) == AproTier::HotVram);
++    CHECK(shift_tracker.tier_of(0, 0) == AproTier::ColdBase);
++    CHECK(shift_tracker.tier_of(0, 1) == AproTier::ColdBase);
++
++    // Aggregate tier counts across all layers always sum to n_layers * n_experts.
++    const auto & st = shift_tracker.stats();
++    CHECK(st.hot_count + st.warm_count + st.cold_count == 16u);
++    CHECK(st.hot_count == 2u);
++    CHECK(st.warm_count == 0u);
++    CHECK(st.cold_count == 14u);
++
++    std::printf("test_exponential_decay_and_topic_shift: OK\n");
++}
++
++void test_prefill_vs_decode_threshold_boundaries() {
++    AproConfig cfg;
++    cfg.enabled       = true;
++    cfg.half_life     = 128.0f;
++    cfg.theta_prefill = 0.015f;
++    cfg.theta_decode  = 0.010f;
++
++    auto classify_single = [&](float w0, bool is_prefill) -> AproTier {
++        AproTracker tracker;
++        tracker.init(1, 4, cfg);
++        const int32_t ids[2] = { 0, 1 };
++        const float   ws[2]  = { w0, 1.0f - w0 };
++        tracker.observe(0, ids, ws, 2, 1, is_prefill);
++        (void) tracker.classify_layer(0, 2, 2, is_prefill);
++        return tracker.tier_of(0, 0);
++    };
++
++    // Prefill threshold theta_prefill = 0.015: 0.0149 stays ColdBase, 0.0151 upgrades.
++    CHECK(classify_single(0.0149f, /*is_prefill=*/true)  == AproTier::ColdBase);
++    CHECK(classify_single(0.0151f, /*is_prefill=*/true)  != AproTier::ColdBase);
++
++    // Same 0.0149 mass share upgrades in decode since 0.0149 >= theta_decode (0.010).
++    CHECK(classify_single(0.0149f, /*is_prefill=*/false) != AproTier::ColdBase);
++
++    // Decode threshold theta_decode = 0.010: 0.0099 stays ColdBase, 0.0101 upgrades.
++    CHECK(classify_single(0.0099f, /*is_prefill=*/false) == AproTier::ColdBase);
++    CHECK(classify_single(0.0101f, /*is_prefill=*/false) != AproTier::ColdBase);
++
++    // Verify prefill_cold_bypasses vs decode ssd_reads_avoided accounting.
++    AproTracker t;
++    t.init(1, 4, cfg);
++    const int32_t ids[2] = { 0, 1 };
++    const float   ws[2]  = { 0.0149f, 0.9851f };
++    t.observe(0, ids, ws, 2, 1, true);
++    (void) t.classify_layer(0, 2, 2, true);
++    CHECK(t.tier_of(0, 0) == AproTier::ColdBase);
++    CHECK(t.record_decision(0, 0, /*is_prefill=*/true, /*has_dram_base=*/true));
++    CHECK(t.stats().ssd_reads_avoided == 1u);
++    CHECK(t.stats().prefill_cold_bypasses == 1u);
++    CHECK(t.record_decision(0, 0, /*is_prefill=*/false, /*has_dram_base=*/true));
++    CHECK(t.stats().ssd_reads_avoided == 2u);
++    CHECK(t.stats().prefill_cold_bypasses == 1u);
++
++    std::printf("test_prefill_vs_decode_threshold_boundaries: OK\n");
++}
++
++void test_budget_clamping_and_invalid_inputs() {
++    AproConfig cfg;
++    cfg.enabled              = true;
++    cfg.half_life            = 128.0f;
++    cfg.theta_decode         = 0.010f;
++    cfg.max_upgrade_per_step = 2;
++
++    AproTracker tracker;
++    tracker.init(2, 8, cfg);
++
++    // Feed 6 distinct experts with equal valid weights (share = 1/6 > 0.010).
++    const int32_t ids[6] = { 0, 1, 2, 3, 4, 5 };
++    const float   ws[6]  = { 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f };
++    tracker.observe(0, ids, ws, 6, 1, false);
++
++    // vram_budget = 0, ram_budget = 3 -> 0 HotVram, 3 WarmRam, 5 ColdBase; upgrade_candidates capped at 2.
++    const auto p_v0 = tracker.classify_layer(0, 0, 3, false);
++    CHECK(p_v0.n_hot == 0 && p_v0.n_warm == 3 && p_v0.n_cold == 5);
++    CHECK(p_v0.hot_experts.empty());
++    CHECK(p_v0.warm_experts.size() == 3u);
++    CHECK(p_v0.upgrade_candidates.size() == 2u);
++
++    // Re-classifying with same budgets yields 0 newly promoted candidates.
++    const auto p_repeat = tracker.classify_layer(0, 0, 3, false);
++    CHECK(p_repeat.upgrade_candidates.empty());
++
++    // vram_budget = 2, ram_budget = 0 -> 2 HotVram, 0 WarmRam, 6 ColdBase.
++    const auto p_r0 = tracker.classify_layer(0, 2, 0, false);
++    CHECK(p_r0.n_hot == 2 && p_r0.n_warm == 0 && p_r0.n_cold == 6);
++
++    // vram_budget = 0, ram_budget = 0 -> all ColdBase.
++    const auto p_zero = tracker.classify_layer(0, 0, 0, false);
++    CHECK(p_zero.n_hot == 0 && p_zero.n_warm == 0 && p_zero.n_cold == 8);
++
++    // Negative and oversized budgets clamp safely.
++    const auto p_neg = tracker.classify_layer(0, -5, -3, false);
++    CHECK(p_neg.n_hot == 0 && p_neg.n_warm == 0 && p_neg.n_cold == 8);
++    const auto p_big = tracker.classify_layer(0, 100, 100, false);
++    CHECK(p_big.n_hot == 6 && p_big.n_warm == 0 && p_big.n_cold == 2);
++
++    // max_upgrade_per_step = 0 caps upgrade_candidates to empty.
++    {
++        AproConfig zero_up = cfg;
++        zero_up.max_upgrade_per_step = 0;
++        AproTracker t0;
++        t0.init(1, 4, zero_up);
++        t0.observe(0, ids, ws, 4, 1, false);
++        const auto p = t0.classify_layer(0, 2, 2, false);
++        CHECK(p.n_hot == 2 && p.n_warm == 2 && p.upgrade_candidates.empty());
++    }
++
++    // Invalid weights (NaN, +inf, -inf, negative) clamped to 0.0f without poisoning layer.
++    {
++        AproTracker bad_t;
++        bad_t.init(1, 6, cfg);
++        const float nan_v  = std::numeric_limits<float>::quiet_NaN();
++        const float inf_v  = std::numeric_limits<float>::infinity();
++        const int32_t bad_ids[5] = { 0, 1, 2, 3, 4 };
++        const float   bad_ws[5]  = { nan_v, inf_v, -inf_v, -0.75f, 0.50f };
++        bad_t.observe(0, bad_ids, bad_ws, 5, 1, false);
++
++        for (int32_t e = 0; e < 4; ++e) {
++            const auto sig = bad_t.signal_of(0, e);
++            CHECK(std::isfinite(sig.gate_mass) && sig.gate_mass == 0.0f);
++        }
++        CHECK(std::fabs(bad_t.signal_of(0, 4).gate_mass - 0.50f) < 1e-6f);
++
++        const auto p = bad_t.classify_layer(0, 2, 2, false);
++        CHECK(p.n_hot == 1 && p.n_warm == 0 && p.n_cold == 5);
++        CHECK(bad_t.tier_of(0, 4) == AproTier::HotVram);
++        for (int32_t e = 0; e < 4; ++e) {
++            CHECK(bad_t.tier_of(0, e) == AproTier::ColdBase);
++        }
++    }
++
++    // Null weights -> uniform 1.0f / n_used per selected expert.
++    {
++        AproTracker null_t;
++        null_t.init(1, 4, cfg);
++        const int32_t u_ids[4] = { 0, 1, 2, 3 };
++        null_t.observe(0, u_ids, nullptr, 4, 1, false);
++        for (int32_t e = 0; e < 4; ++e) {
++            CHECK(std::fabs(null_t.signal_of(0, e).gate_mass - 0.25f) < 1e-6f);
++            CHECK(std::fabs(null_t.signal_of(0, e).invocations - 1.0f) < 1e-6f);
++        }
++    }
++
++    // Out-of-range phys_layer and expert indices are safe no-ops and fail-closed.
++    const int32_t oob_ids[3] = { -1, 8, 999 };
++    const float   oob_ws[3]  = { 0.5f, 0.3f, 0.2f };
++    tracker.observe(-1, oob_ids, oob_ws, 3, 1, false);
++    tracker.observe(2, oob_ids, oob_ws, 3, 1, false);
++    tracker.observe(0, oob_ids, oob_ws, 3, 1, false);
++    tracker.observe(0, nullptr, oob_ws, 3, 1, false);
++    tracker.observe(0, ids, ws, 0, 1, false);
++    tracker.observe(0, ids, ws, 2, 0, false);
++
++    CHECK(tracker.classify_layer(-1, 2, 2, false).phys_layer == -1);
++    CHECK(tracker.classify_layer(2, 2, 2, false).phys_layer == -1);
++    CHECK(tracker.tier_of(-1, 0) == AproTier::ColdBase);
++    CHECK(tracker.tier_of(0, -1) == AproTier::ColdBase);
++    CHECK(tracker.tier_of(0, 8) == AproTier::ColdBase);
++    CHECK(!tracker.should_skip_nvme_refinement(-1, 0, false, true));
++    CHECK(!tracker.should_skip_nvme_refinement(2, 0, false, true));
++    CHECK(!tracker.should_skip_nvme_refinement(0, -1, false, true));
++    CHECK(!tracker.should_skip_nvme_refinement(0, 8, false, true));
++    CHECK(!tracker.record_decision(0, -1, false, true));
++
++    std::printf("test_budget_clamping_and_invalid_inputs: OK\n");
++}
++
++void test_deterministic_tie_break_and_fail_closed_base_gguf() {
++    AproConfig cfg;
++    cfg.enabled      = true;
++    cfg.half_life    = 128.0f;
++    cfg.theta_decode = 0.010f;
++    // base_gguf_path intentionally empty!
++
++    // 1. Tie-break by gate_mass desc when invocation counts are equal.
++    {
++        AproTracker t;
++        t.init(1, 6, cfg);
++        const int32_t ids[3] = { 5, 2, 4 };
++        const float   ws[3]  = { 0.20f, 0.50f, 0.30f };
++        t.observe(0, ids, ws, 3, 1, false);
++        const auto plan = t.classify_layer(0, 1, 2, false);
++        CHECK(plan.hot_experts == std::vector<int32_t>({ 2 }));
++        CHECK(plan.warm_experts == std::vector<int32_t>({ 4, 5 }));
++    }
++
++    // 2. Tie-break by expert id asc when BOTH invocations and gate_mass are equal,
++    //    independent of observation order.
++    {
++        AproTracker t1;
++        AproTracker t2;
++        t1.init(1, 8, cfg);
++        t2.init(1, 8, cfg);
++
++        const int32_t order1[3] = { 7, 2, 5 };
++        const int32_t order2[3] = { 5, 7, 2 };
++        const float   eq_w[3]   = { 0.30f, 0.30f, 0.30f };
++
++        t1.observe(0, order1, eq_w, 3, 1, false);
++        t2.observe(0, order2, eq_w, 3, 1, false);
++
++        const auto p1 = t1.classify_layer(0, 1, 1, false);
++        const auto p2 = t2.classify_layer(0, 1, 1, false);
++
++        CHECK(p1.hot_experts == std::vector<int32_t>({ 2 }));
++        CHECK(p1.warm_experts == std::vector<int32_t>({ 5 }));
++        CHECK(t1.tier_of(0, 7) == AproTier::ColdBase);
++        CHECK(p1.hot_experts == p2.hot_experts);
++        CHECK(p1.warm_experts == p2.warm_experts);
++        CHECK(p1.upgrade_candidates == p2.upgrade_candidates);
++    }
++
++    // 3. Fail-closed when base_gguf_path is absent or has_dram_base == false:
++    //    NEVER skips NVMe refinement even for ColdBase experts!
++    {
++        AproTracker t;
++        t.init(1, 4, cfg);
++        CHECK(!t.has_dram_base_configured());
++
++        const int32_t ids[2] = { 0, 1 };
++        const float   ws[2]  = { 0.995f, 0.005f };
++        t.observe(0, ids, ws, 2, 1, false);
++        (void) t.classify_layer(0, 1, 1, false);
++
++        CHECK(t.tier_of(0, 0) == AproTier::HotVram);
++        CHECK(t.tier_of(0, 1) == AproTier::ColdBase);
++        CHECK(t.tier_of(0, 2) == AproTier::ColdBase);
++
++        // Explicit has_dram_base == false never skips.
++        CHECK(!t.should_skip_nvme_refinement(0, 1, false, false));
++        CHECK(!t.should_skip_nvme_refinement(0, 1, true, false));
++        // 3-arg overload checks base_gguf_path -> empty -> fail-closed!
++        CHECK(!t.should_skip_nvme_refinement(0, 1, false));
++        CHECK(!t.should_skip_nvme_refinement(0, 1, true));
++
++        // Pure const query must NOT mutate stats even when has_dram_base == true.
++        CHECK(t.should_skip_nvme_refinement(0, 1, true, true));
++        CHECK(t.stats().ssd_reads_avoided == 0u);
++        CHECK(t.stats().ssd_refinements_issued == 0u);
++        CHECK(t.stats().prefill_cold_bypasses == 0u);
++
++        // record_decision with has_dram_base == false records refinement issued, 0 avoided.
++        CHECK(!t.record_decision(0, 1, false, false));
++        CHECK(t.stats().ssd_reads_avoided == 0u);
++        CHECK(t.stats().ssd_refinements_issued == 1u);
++
++        // record_decision with has_dram_base == true skips ColdBase, issues refinement for HotVram.
++        CHECK(t.record_decision(0, 1, true, true));
++        CHECK(t.stats().ssd_reads_avoided == 1u);
++        CHECK(t.stats().prefill_cold_bypasses == 1u);
++        CHECK(!t.record_decision(0, 0, false, true));
++        CHECK(t.stats().ssd_refinements_issued == 2u);
++    }
++
++    // 4. Configured base_gguf_path enables 3-arg convenience overload for ColdBase only.
++    {
++        AproConfig with_base = cfg;
++        with_base.base_gguf_path = "/models/companion-base.gguf";
++        AproTracker t;
++        t.init(1, 4, with_base);
++        CHECK(t.has_dram_base_configured());
++
++        const int32_t ids[2] = { 0, 1 };
++        const float   ws[2]  = { 0.995f, 0.005f };
++        t.observe(0, ids, ws, 2, 1, false);
++        (void) t.classify_layer(0, 1, 1, false);
++
++        CHECK(!t.should_skip_nvme_refinement(0, 0, false));
++        CHECK(t.should_skip_nvme_refinement(0, 1, false));
++        CHECK(t.should_skip_nvme_refinement(0, 1, true));
++    }
++
++    std::printf("test_deterministic_tie_break_and_fail_closed_base_gguf: OK\n");
++}
++
++} // namespace
++
++int main() {
++    test_default_off_zero_alloc_and_env();
++    test_two_signal_separation();
++    test_exponential_decay_and_topic_shift();
++    test_prefill_vs_decode_threshold_boundaries();
++    test_budget_clamping_and_invalid_inputs();
++    test_deterministic_tie_break_and_fail_closed_base_gguf();
++
++    std::printf("ALL APRO-MoE TESTS PASSED (%d checks)\n", g_checks);
++    return 0;
 +}
 diff --git a/tests/chonk/test-chonk-args.cpp b/tests/chonk/test-chonk-args.cpp
 new file mode 100644
@@ -94225,6 +95716,178 @@ index 0000000000000000000000000000000000000000..83caa9558325f1c0d841146f8b671ccd
 +
 +    std::printf("test-chonk-loop-carry: %d checks, %d failed\n", n_checks, n_failed);
 +    return n_failed != 0 ? 1 : 0;
++}
+diff --git a/tests/chonk/test-chonk-loop-exit.cpp b/tests/chonk/test-chonk-loop-exit.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5de7ff600d50ce30d7f66b479f0473860762c842
+--- /dev/null
++++ b/tests/chonk/test-chonk-loop-exit.cpp
+@@ -0,0 +1,166 @@
++#include "chonk/loop-early-exit.h"
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <initializer_list>
++#include <limits>
++
++using namespace chonk;
++
++#define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
++
++static bool set_option(const char * name, const char * value) {
++#ifdef _WIN32
++    return _putenv_s(name, value) == 0;
++#else
++    return setenv(name, value, 1) == 0;
++#endif
++}
++
++static bool exact(LoopExitDecision d) {
++    return !d.skip_moe && !d.skip_attn && d.first_skipped_cycle2_offset == -1;
++}
++
++int main() {
++    const float nan = std::numeric_limits<float>::quiet_NaN();
++    const float inf = std::numeric_limits<float>::infinity();
++    CHECK(!LoopExitController().active());
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT", "0"));
++    LoopExitController off(LoopExitConfig::from_env());
++    CHECK(!off.active());
++    for (int n : {0, 1, 2, 128}) {
++        for (int width : {-1, 0, 1, 28}) {
++            for (float beta : {-1.0f, 0.0f, 0.08f, 1.0f, nan}) {
++                const auto d = off.decide(n, width, beta);
++                CHECK(exact(d) && !d.is_shadow_step);
++            }
++        }
++    }
++    CHECK(off.stats().tokens_seen == 0);
++    CHECK(!off.observe_shadow_kld(0.0) && off.stats().shadow_checks == 0);
++
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT", "1"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_MODE", "full_cycle"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_PREFILL", "1"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_LAYERS", "12"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_BETA_THRESH", "1.5"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_MAX_KLD", "1"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_MAX_SINGLE_KLD", "0.9"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_KLD_WINDOW", "65"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_SHADOW_INTERVAL", "0"));
++    const auto env = LoopExitConfig::from_env();
++    CHECK(env.enabled && env.mode == LoopExitMode::FullCycle && env.allow_prefill);
++    CHECK(env.beta_thresh == 1 && env.skip_layers == 12 && env.max_mean_kld == 0.05f);
++    CHECK(env.max_single_kld == 0.15f && env.kld_window == 64 && env.shadow_interval == 1);
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_MODE", "invalid"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_BETA_THRESH", "-1"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_LAYERS", "-5"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_KLD_WINDOW", "-3"));
++    CHECK(set_option("CHONK_GLM_LOOP_EXIT_SHADOW_INTERVAL", "4097"));
++    const auto invalid = LoopExitConfig::from_env();
++    CHECK(!LoopExitController(invalid).active() && invalid.beta_thresh == 0 && invalid.skip_layers == 0);
++    CHECK(invalid.kld_window == 1 && invalid.shadow_interval == 4096);
++
++    LoopExitConfig cfg;
++    cfg.enabled = true;
++    LoopExitController moe(cfg);
++    CHECK(moe.active() && exact(moe.decide(0, 28, 0.02f)) && exact(moe.decide(1, 0, 0.02f)));
++    CHECK(exact(moe.decide(2, 28, 0.02f)) && exact(LoopExitController::decide_static(cfg, 2, 28)));
++    // Fail closed on default unmeasured (-1.0f) and any negative finite beta
++    CHECK(exact(moe.decide(1, 28)) && exact(moe.decide(1, 28, -0.01f)) && exact(moe.decide(1, 28, -1.0f)));
++    const auto all = moe.decide(1, 28, 0.02f);
++    CHECK(all.skip_moe && !all.skip_attn && all.first_skipped_cycle2_offset == 0);
++    CHECK(moe.decide(1, 28, 0.0f).skip_moe && moe.decide(1, 28, 0.079f).skip_moe && moe.decide(1, 28, 0.08f).skip_moe);
++    CHECK(exact(moe.decide(1, 28, 0.081f)) && exact(moe.decide(1, 28, nan)));
++    CHECK(exact(moe.decide(1, 28, inf)) && exact(moe.decide(1, 28, -inf)));
++
++    cfg.skip_layers = 12;
++    cfg.allow_prefill = true;
++    LoopExitController partial(cfg);
++    const auto tail = partial.decide(1, 28, 0.02f);
++    CHECK(tail.first_skipped_cycle2_offset == 16);
++    for (int i = 0; i < 28; ++i) {
++        CHECK(tail.should_skip_moe(i) == (i >= 16) && !tail.should_skip_attn(i));
++    }
++    CHECK(partial.stats().tokens_exited == 1 && partial.stats().layers_skipped == 12);
++    CHECK(partial.decide(4, 28, 0.02f).skip_moe && partial.stats().tokens_exited == 5);
++    cfg.mode = LoopExitMode::FullCycle;
++    LoopExitController full(cfg);
++    CHECK(exact(full.decide(4, 28, 0.02f)) && exact(LoopExitController::decide_static(cfg, 4, 28)));
++    const auto both = full.decide(1, 28, 0.02f);
++    CHECK(!both.should_skip_attn(15) && both.should_skip_attn(16) && both.should_skip_moe(27));
++    cfg.skip_layers = 29;
++    CHECK(LoopExitController::decide_static(cfg, 1, 28).first_skipped_cycle2_offset == 0);
++    cfg.mode = LoopExitMode::Off;
++    CHECK(!LoopExitController(cfg).active() && exact(LoopExitController::decide_static(cfg, 1, 28)));
++
++    cfg.mode = LoopExitMode::MoeOnly;
++    cfg.shadow_interval = 3;
++    LoopExitController guard(cfg);
++    // High/NaN/negative beta tokens must NEVER trigger shadow steps or advance shadow counter
++    for (int j = 0; j < 6; ++j) {
++        const auto hi = guard.decide(1, 28, 0.50f);
++        const auto ng = guard.decide(1, 28, -1.0f);
++        const auto bn = guard.decide(1, 28, nan);
++        CHECK(exact(hi) && !hi.is_shadow_step);
++        CHECK(exact(ng) && !ng.is_shadow_step);
++        CHECK(exact(bn) && !bn.is_shadow_step);
++    }
++    for (int i = 1; i <= 6; ++i) {
++        CHECK(guard.decide(2, 28, 0.02f).skip_moe);
++        const auto d = guard.decide(1, 28, 0.02f);
++        CHECK(d.is_shadow_step == (i % 3 == 0));
++        CHECK(d.is_shadow_step ? exact(d) : d.skip_moe);
++        if (d.is_shadow_step) {
++            CHECK(guard.observe_shadow_kld(i == 3 ? 0.15 : 0.151) == (i == 3));
++        }
++    }
++    CHECK(!guard.active() && guard.stats().latched_off && guard.stats().shadow_checks == 2);
++    CHECK(exact(guard.decide(1, 28, 0.02f)) && !guard.observe_shadow_kld(0));
++    guard.reset();
++    CHECK(guard.active() && guard.stats().shadow_checks == 0 && guard.decide(1, 28, 0.02f).skip_moe);
++    for (int i = 0; i < 7; ++i) {
++        CHECK(guard.observe_shadow_kld(0.055));
++    }
++    CHECK(!guard.observe_shadow_kld(0.055) && !guard.active());
++    CHECK(std::abs(guard.stats().mean_kld - 0.055) < 1e-12);
++    guard.reset();
++    CHECK(guard.observe_shadow_kld(0.0));
++    for (int i = 0; i < 7; ++i) {
++        CHECK(guard.observe_shadow_kld(0.05));
++    }
++    CHECK(!guard.observe_shadow_kld(0.09) && guard.stats().last_kld == 0.09);
++    for (double bad : {-0.01, double(nan), double(inf)}) {
++        guard.reset();
++        CHECK(!guard.observe_shadow_kld(bad) && !guard.active());
++    }
++
++    cfg.kld_window = 0;
++    cfg.shadow_interval = 0;
++    cfg.max_mean_kld = 1;
++    LoopExitController bounded(cfg);
++    CHECK(bounded.decide(1, 28, 0.02f).is_shadow_step);
++    CHECK(bounded.observe_shadow_kld(0.05) && !bounded.observe_shadow_kld(0.051));
++    cfg.kld_window = 100;
++    LoopExitController large(cfg);
++    for (int i = 0; i < 63; ++i) {
++        CHECK(large.observe_shadow_kld(0.06));
++    }
++    CHECK(!large.observe_shadow_kld(0.06));
++
++    const auto kld = LoopExitController::compute_logit_kld;
++    const float p[] = {10000, 10000};
++    const float q[] = {-10000, -9999};
++    const float shifted[] = {0, 1};
++    const float extreme[] = {10000, -10000};
++    const float reversed[] = {-10000, 10000};
++    CHECK(kld(q, shifted, 2) == 0.0 && kld(extreme, reversed, 2) == 20000.0);
++    const float invalid_logits[] = {nan, inf};
++    CHECK(kld(p, p, 2) == 0.0 && kld(q, q, 2) == 0.0);
++    CHECK(std::abs(kld(p, q, 2) - std::log(std::cosh(0.5))) < 1e-12);
++    CHECK(kld(q, p, 2) > 0.0 && kld(q, p, 2) < kld(p, q, 2));
++    CHECK(std::isnan(kld(nullptr, q, 2)) && std::isnan(kld(p, nullptr, 2)) && std::isnan(kld(p, q, 0)));
++    CHECK(std::isnan(kld(invalid_logits, q, 2)) && std::isnan(kld(p, invalid_logits + 1, 1)));
++    return 0;
 +}
 diff --git a/tests/chonk/test-chonk-moe-cache-ops.inc b/tests/chonk/test-chonk-moe-cache-ops.inc
 new file mode 100644
