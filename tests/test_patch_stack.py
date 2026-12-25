@@ -302,7 +302,7 @@ FEATURES: dict[str, tuple[str, ...]] = {
     "pr1-hosttier-hardening": (
         "will_spill_nvme",
         "kWindowsFreeRamFloor",
-        "kWindowsOsMargin",
+        "effective_host_tier_mib",
         "decode_nvme_bytes",
     ),
 }
