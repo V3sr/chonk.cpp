@@ -143,15 +143,23 @@ jobs:
           }
 
           # 2. Prove Restricted execution policy blocks bare -File and that -ExecutionPolicy Bypass succeeds
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
           $blocked = & powershell.exe -NoProfile -Command "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Restricted -Force; & '.\scripts\install.ps1' -DryRun" 2>&1
-          if ($LASTEXITCODE -eq 0) {
+          $blockedCode = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($blockedCode -eq 0) {
             throw "Expected Restricted execution policy to block bare scripts\install.ps1 execution"
           }
-          Write-Host "Confirmed Restricted policy blocks bare script execution (exit=$LASTEXITCODE)."
+          Write-Host "Confirmed Restricted policy blocks bare script execution (exit=$blockedCode)."
 
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
           $bypassOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\install.ps1" -DryRun -Version "v2.4.2" 2>&1
-          if ($LASTEXITCODE -ne 0) {
-            throw "Bypass DryRun failed (exit=$LASTEXITCODE): $bypassOut"
+          $bypassCode = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($bypassCode -ne 0) {
+            throw "Bypass DryRun failed (exit=$bypassCode): $bypassOut"
           }
           $bypassText = ($bypassOut | Out-String)
           if ($bypassText -notmatch "windows-x64-" -or $bypassText -notmatch "SHA256SUMS\.txt") {
@@ -161,9 +169,13 @@ jobs:
           # 3. Verify relative non-ASCII -InstallDir resolves to a rooted full path
           $umlaut = [char]0x00FC
           $relDir = ".\chonk_rel_J${umlaut}rgen"
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
           $relOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\install.ps1" -DryRun -InstallDir $relDir -Version "v2.4.2" 2>&1
-          if ($LASTEXITCODE -ne 0) {
-            throw "Relative non-ASCII DryRun failed (exit=$LASTEXITCODE): $relOut"
+          $relCode = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($relCode -ne 0) {
+            throw "Relative non-ASCII DryRun failed (exit=$relCode): $relOut"
           }
           $relText = ($relOut | Out-String)
           $expectedFull = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path "chonk_rel_J${umlaut}rgen"))
@@ -174,7 +186,7 @@ jobs:
 
           # 4. Verify OEM-encoded chonk.cmd executes cleanly under cmd.exe from a non-ASCII path (J<u-umlaut>rgen)
           $installScript = Get-Content -LiteralPath "scripts\install.ps1" -Raw -Encoding UTF8
-          if ($installScript -notmatch 'chonk\.cmd"\s+-Value\s+\$cmdShim\s+-Encoding\s+OEM') {
+          if ($installScript -notmatch 'chonk\.cmd"\)\s+-Value\s+\$cmdShim\s+-Encoding\s+OEM') {
             throw "scripts/install.ps1 must write bin\chonk.cmd with -Encoding OEM"
           }
           $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("chonk_oem_J${umlaut}rgen_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
