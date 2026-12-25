@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag, e.g. v2.4.0 (required unless running from a tag)"
+        description: "Release tag, e.g. v2.4.1 (required unless running from a tag)"
         required: false
         type: string
         default: ""
@@ -24,8 +24,8 @@ permissions:
 
 env:
   LLAMA_CPP_BASE_SHA: "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
-  # Engine commit that patches/chonk-v2.4.patch was exported from (update once final v2.4 engine commit lands).
-  CHONK_ENGINE_COMMIT: "f6a079df94c24a7d56dbce707f8c22e0aae410ce"
+  # Engine commit that patches/chonk-v2.4.patch was exported from.
+  CHONK_ENGINE_COMMIT: "5234e8a3778cffc64ef9724629a20f35d79430bd"
   CUDA_VERSION: "12.8.0"
   CUDA_ARCHS: "75;80;86;89;120a-real"
   VULKAN_VERSION: "1.4.357.0"

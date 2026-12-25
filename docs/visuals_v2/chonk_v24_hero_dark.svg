@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="hero-title hero-desc">
 <title id="hero-title">chonk.cpp v2.4 | Sparse MoE inference on one NVIDIA GPU</title>
-<desc id="hero-desc">Cold decode speed on one GPU. Hy4.1-flash 220B (IQ2_M) on an RTX 5090: 82.5 tok/s, 3.56x, with the opt-in hy4-ops flag on. It is 69.0 tok/s by default. NemoChonk-95B (IQ3_XXS) on an RTX 3090: 93.0 tok/s, 4.09x. Hy4.1-flash 220B (IQ2_M) on an RTX 3090: 39.0 tok/s, 2.27x. All three used a drafter, and --chonk-fast was off. Speedups are against untuned CPU offload of the experts on the same machine. Cold is the geomean of 3 unseen prompts with the prompt cache off. The RTX 5090 ran a different prompt set, so do not compare across GPUs.</desc>
+<desc id="hero-desc">Cold decode speed on one GPU. Hy4.1-flash 220B (IQ2_M) on an RTX 5090: 82.5 tok/s, 3.56x, with the opt-in hy4-ops flag on. It is 69.0 tok/s by default. NemoChonk-95B (IQ3_XXS) on an RTX 3090: 93.0 tok/s, 4.09x, with the same flag on. It is 90.6 tok/s by default. Hy4.1-flash 220B (IQ2_M) on an RTX 3090: 39.0 tok/s, 2.27x. All three used a drafter, and --chonk-fast was off. Speedups are against untuned CPU offload of the experts on the same machine. Cold is the geomean of 3 unseen prompts with the prompt cache off. The RTX 5090 ran a different prompt set, so do not compare across GPUs.</desc>
 <defs>
   <pattern id="hero-grid-dark" width="32" height="32" patternUnits="userSpaceOnUse">
     <path d="M32 0H0V32" fill="none" stroke="#16202C" stroke-width="1"/>
@@ -54,12 +54,12 @@
   <text x="52" y="257" font-size="42" font-weight="700" fill="#38E8B5">82.5*<tspan font-size="17" font-weight="600" dx="8" fill="#9EB0C5">tok/s</tspan></text>
   <text x="52" y="283" font-size="17" fill="#9EB0C5">1x 5090 · <tspan font-weight="700" fill="#38E8B5">cold</tspan> · 3.56x</text>
   <text x="300" y="213" font-size="17" fill="#F2F6FC">NemoChonk-95B</text>
-  <text x="300" y="257" font-size="42" font-weight="700" fill="#38BDF8">93.0<tspan font-size="17" font-weight="600" dx="8" fill="#9EB0C5">tok/s</tspan></text>
+  <text x="300" y="257" font-size="42" font-weight="700" fill="#38BDF8">93.0*<tspan font-size="17" font-weight="600" dx="8" fill="#9EB0C5">tok/s</tspan></text>
   <text x="300" y="283" font-size="17" fill="#9EB0C5">1x 3090 · <tspan font-weight="700" fill="#38E8B5">cold</tspan> · 4.09x</text>
   <text x="548" y="213" font-size="17" fill="#F2F6FC">Hy4.1-flash 220B</text>
   <text x="548" y="257" font-size="42" font-weight="700" fill="#38E8B5">39.0<tspan font-size="17" font-weight="600" dx="8" fill="#9EB0C5">tok/s</tspan></text>
   <text x="548" y="283" font-size="17" fill="#9EB0C5">1x 3090 · <tspan font-weight="700" fill="#38E8B5">cold</tspan> · 2.27x</text>
-  <text x="52" y="316" font-size="15" fill="#9EB0C5">Unseen-prompt cold decode vs untuned CPU offload. *hy4-ops flag on, 69.0 default.</text>
+  <text x="52" y="316" font-size="15" fill="#9EB0C5">Unseen-prompt cold decode vs untuned CPU offload. *hy4-ops on, default 69.0 / 90.6.</text>
 </g>
 
 <g transform="translate(975 134) scale(0.8)">

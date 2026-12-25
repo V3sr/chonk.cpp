@@ -109,9 +109,9 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
         "tests/chonk/test-draft-fit.cpp",
     }
     assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
-    # chonk code lives in new files. v2.4.0: 93 modified upstream files (82 chonk + 11 PR 35707), 170 new chonk files.
+    # chonk code lives in new files. v2.4.1: 94 modified upstream files (83 chonk + 11 PR 35707), 177 new chonk files.
     new = patch_text.count("\nnew file mode ")
-    assert (len(files) - new, new) == (93, 170), "Update the file counts in README.md and docs/BENCHMARKS.md too"
+    assert (len(files) - new, new) == (94, 177), "Update the file counts in README.md and docs/BENCHMARKS.md too"
 
 
 # --- features that must stay in the engine --------------------------------------------

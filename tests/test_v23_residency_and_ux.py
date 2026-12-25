@@ -450,7 +450,7 @@ def test_openwebui_background_requests_are_off(capsys):
 
 def test_docs_and_installers_give_commands_that_work():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    quickstart = readme.split("## Quickstart")[1].split("<details>")[0]
+    quickstart = readme.split("## Quickstart")[1].split("### Supported models")[0]
     assert "--preset auto" in quickstart and "sha256sum --check --ignore-missing SHA256SUMS.txt" in quickstart
     assert "ackend cuda" not in quickstart and "WSL2" in quickstart
     for script in ("install.sh", "install.ps1"):
