@@ -350,7 +350,8 @@ def test_radix_eligible_boundaries_compiled_in_ci(patch_text: str, tmp_path: Pat
     cpp_src.write_text(
         "#include <cassert>\n"
         "#include <climits>\n"
-        "#include <cstdint>\n\n"
+        "#include <cstdint>\n"
+        "#include <initializer_list>\n\n"
         f"{bm.group(1)}\n\n"
         f"{fn.group(1)}\n\n"
         "int main() {\n"
