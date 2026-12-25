@@ -79333,11 +79333,14 @@ index 0000000000000000000000000000000000000000..7c51cc280778e92eef155d5cb69a3b39
 +}
 diff --git a/tests/chonk/test-chonk-backend-ops.inc b/tests/chonk/test-chonk-backend-ops.inc
 new file mode 100644
-index 0000000000000000000000000000000000000000..375c99250adceace23c6146c5606f9ef7e81f103
+index 0000000000000000000000000000000000000000..e00661ee1a0050e6b0e153ff090dcc027e6ac050
 --- /dev/null
 +++ b/tests/chonk/test-chonk-backend-ops.inc
-@@ -0,0 +1,137 @@
-+// Included by the copy of test-backend-ops.cpp that tests/chonk/CMakeLists.txt makes.
+@@ -0,0 +1,140 @@
++// Included by the copy of test-backend-ops/main.cpp that tests/chonk/CMakeLists.txt makes.
++
++#include <cmath>
++#include <cstring>
 +
 +#include "ggml-chonk.h"
 +
