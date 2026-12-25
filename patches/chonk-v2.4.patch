@@ -79621,14 +79621,15 @@ index 0000000000000000000000000000000000000000..cb2743083ea4bb820d47357add73c9c0
 +    "CHONK_SUFFIX_PATTERNS=;CHONK_ADAPTIVE_MTP_DP=;CHONK_ADAPTIVE_MTP_DP_MIN=;CHONK_DRAFT_COST_ROW=;CHONK_DRAFT_COST_STEP=")
 diff --git a/tests/chonk/2d.cmake b/tests/chonk/2d.cmake
 new file mode 100644
-index 0000000000000000000000000000000000000000..66b04a6cd5f9815bf60311c0ef5b123a74f583e7
+index 0000000000000000000000000000000000000000..e31b6fbe7f7b0f110a0a44452cc70ee68a84ee1b
 --- /dev/null
 +++ b/tests/chonk/2d.cmake
-@@ -0,0 +1,5 @@
+@@ -0,0 +1,6 @@
 +# Lane 2D: DeepSeek-V4.1-Flash on the seams. It uses internal functions of the llama library, so it needs a static build.
 +if (NOT BUILD_SHARED_LIBS AND NOT LLAMA_USE_SYSTEM_GGML)
 +    llama_build_and_test(test-chonk-deepseek41-2d.cpp LABEL main LINK llama)
 +    target_include_directories(test-chonk-deepseek41-2d PRIVATE ${PROJECT_SOURCE_DIR}/src)
++    set_tests_properties(test-chonk-deepseek41-2d PROPERTIES ENVIRONMENT "LLAMA_MOE_CACHE_WARMUP=0")
 +endif()
 diff --git a/tests/chonk/2e.cmake b/tests/chonk/2e.cmake
 new file mode 100644
@@ -79644,10 +79645,10 @@ index 0000000000000000000000000000000000000000..2af1af97ea1cda0c599eabdf4b4dac82
 +endif()
 diff --git a/tests/chonk/3a.cmake b/tests/chonk/3a.cmake
 new file mode 100644
-index 0000000000000000000000000000000000000000..315306ba5dde80692ccd421cc5fa6424d9d0a926
+index 0000000000000000000000000000000000000000..33978f25049e59fd9d38facaa77361197b6c6231
 --- /dev/null
 +++ b/tests/chonk/3a.cmake
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,11 @@
 +# Wave 3A: the route trace with its analyzer, direct I/O reads and GLM-5.4 (glm-loop) with an MTP layer. The test wraps the
 +# CPU backend in a device, which needs internal symbols.
 +if (NOT BUILD_SHARED_LIBS AND NOT LLAMA_USE_SYSTEM_GGML)
@@ -79657,6 +79658,7 @@ index 0000000000000000000000000000000000000000..315306ba5dde80692ccd421cc5fa6424
 +    target_compile_definitions(test-chonk-glm54-3a PRIVATE
 +        CHONK_PYTHON="$<IF:$<BOOL:${Python3_Interpreter_FOUND}>,${Python3_EXECUTABLE},>"
 +        CHONK_ANALYZER="${PROJECT_SOURCE_DIR}/scripts/analyze_glm54_trace.py")
++    set_tests_properties(test-chonk-glm54-3a PROPERTIES ENVIRONMENT "LLAMA_MOE_CACHE_WARMUP=0")
 +endif()
 diff --git a/tests/chonk/CMakeLists.txt b/tests/chonk/CMakeLists.txt
 new file mode 100644

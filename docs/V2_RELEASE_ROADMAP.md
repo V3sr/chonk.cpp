@@ -4,7 +4,7 @@ chonk.cpp ships prebuilt binaries and 1-line installers alongside the cross-plat
 
 ## Release Artifacts
 
-Each manual `workflow_dispatch` release build produces four self-contained archives from pinned `llama.cpp` base commit `5090ef2882aa8c665218b633b840ef48afd186c0` with [`patches/chonk-v2.4.patch`](../patches/chonk-v2.4.patch) (engine commit `6be7762afad048eea885aa97e74382c1d8b74268`), verified against `SHA256SUMS.txt` and bound to the engine commit and the patch SHA-256 in `BUNDLE_INFO.txt`:
+Each manual `workflow_dispatch` release build produces four self-contained archives from pinned `llama.cpp` base commit `5090ef2882aa8c665218b633b840ef48afd186c0` with [`patches/chonk-v2.4.patch`](../patches/chonk-v2.4.patch) (engine commit `e20dcea98f06949c94a02039a9c828f0d7108412`), verified against `SHA256SUMS.txt` and bound to the engine commit and the patch SHA-256 in `BUNDLE_INFO.txt`:
 
 - `linux-x64-cuda`: Portable x86-64 AVX2/FMA Ubuntu binaries (`llama-server`, `llama-cli`, `llama-perplexity`) for `sm_75;sm_80;sm_86;sm_89;sm_120a-real` (`-DCHONK_SM120A_MXFP4_TC=ON`, NCCL disabled), bundled CUDA 12.8 shared runtime libs, `chonk_launch.py`, `scripts/run_chonk.sh`, `LICENSE`, and `LICENSE-llama.cpp.txt`.
 - `windows-x64-cuda`: Portable x86-64 AVX2/FMA Windows binaries (`llama-server.exe`, `llama-cli.exe`, `llama-perplexity.exe`), CUDA 12.8 runtime DLLs, `chonk_launch.py`, `LICENSE`, and `LICENSE-llama.cpp.txt`.
