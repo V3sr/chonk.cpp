@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="hero-title hero-desc">
 <title id="hero-title">chonk.cpp v2.4 | Sparse MoE inference on one NVIDIA GPU</title>
-<desc id="hero-desc">Cold decode speed on one GPU. Hy4.1-flash 220B (IQ2_M) on an RTX 5090: 82.5 tok/s, 3.56x, with the opt-in hy4-ops flag on. It is 69.0 tok/s by default. NemoChonk-95B (IQ3_XXS) on an RTX 3090: 93.0 tok/s, 4.09x, with the same flag on. It is 90.6 tok/s by default. Hy4.1-flash 220B (IQ2_M) on an RTX 3090: 39.0 tok/s, 2.27x. All three used a drafter, and --chonk-fast was off. Speedups are against untuned CPU offload of the experts on the same machine. Cold is the geomean of 3 unseen prompts with the prompt cache off. The RTX 5090 ran a different prompt set, so do not compare across GPUs.</desc>
+<desc id="hero-desc">Cold decode speed of Hy4.1-flash 220B (V3sr IQ2_M-Q6p with the DFly2.1 drafter) on one GPU, default settings. RTX 5090: 101.1 tok/s, 5.77x. RTX 6000 Ada: 94.3 tok/s, 5.21x. RTX 3090: 41.8 tok/s, 2.71x. Speedups are against untuned CPU offload of the experts on the same machine. Cold is the geomean of 3 unseen prompts with the prompt cache off. All three GPUs ran the same prompts, and --chonk-fast was off.</desc>
 <defs>
   <pattern id="hero-grid-light" width="32" height="32" patternUnits="userSpaceOnUse">
     <path d="M32 0H0V32" fill="none" stroke="#E5EDF5" stroke-width="1"/>
@@ -50,16 +50,16 @@
 </g>
   <text x="635" y="147" font-size="38" fill="#047857">v2.4</text>
   <path d="M276 200V284M524 200V284" stroke="#9FB4C9" stroke-width="2"/>
-  <text x="52" y="213" font-size="17" fill="#0F172A">Hy4.1-flash 220B</text>
-  <text x="52" y="257" font-size="42" font-weight="700" fill="#047857">82.5*<tspan font-size="17" font-weight="600" dx="8" fill="#425466">tok/s</tspan></text>
-  <text x="52" y="283" font-size="17" fill="#425466">1x 5090 · <tspan font-weight="700" fill="#047857">cold</tspan> · 3.56x</text>
-  <text x="300" y="213" font-size="17" fill="#0F172A">NemoChonk-95B</text>
-  <text x="300" y="257" font-size="42" font-weight="700" fill="#0369A1">93.0*<tspan font-size="17" font-weight="600" dx="8" fill="#425466">tok/s</tspan></text>
-  <text x="300" y="283" font-size="17" fill="#425466">1x 3090 · <tspan font-weight="700" fill="#047857">cold</tspan> · 4.09x</text>
-  <text x="548" y="213" font-size="17" fill="#0F172A">Hy4.1-flash 220B</text>
-  <text x="548" y="257" font-size="42" font-weight="700" fill="#047857">39.0<tspan font-size="17" font-weight="600" dx="8" fill="#425466">tok/s</tspan></text>
-  <text x="548" y="283" font-size="17" fill="#425466">1x 3090 · <tspan font-weight="700" fill="#047857">cold</tspan> · 2.27x</text>
-  <text x="52" y="316" font-size="15" fill="#425466">Unseen-prompt cold decode vs untuned CPU offload. *hy4-ops on, default 69.0 / 90.6.</text>
+  <text x="52" y="213" font-size="17" fill="#0F172A">1x RTX 5090</text>
+  <text x="52" y="257" font-size="42" font-weight="700" fill="#047857">101.1<tspan font-size="17" font-weight="600" dx="8" fill="#425466">tok/s</tspan></text>
+  <text x="52" y="283" font-size="17" fill="#425466"><tspan font-weight="700" fill="#047857">cold</tspan> · 5.77x</text>
+  <text x="300" y="213" font-size="17" fill="#0F172A">1x RTX 6000 Ada</text>
+  <text x="300" y="257" font-size="42" font-weight="700" fill="#047857">94.3<tspan font-size="17" font-weight="600" dx="8" fill="#425466">tok/s</tspan></text>
+  <text x="300" y="283" font-size="17" fill="#425466"><tspan font-weight="700" fill="#047857">cold</tspan> · 5.21x</text>
+  <text x="548" y="213" font-size="17" fill="#0F172A">1x RTX 3090</text>
+  <text x="548" y="257" font-size="42" font-weight="700" fill="#047857">41.8<tspan font-size="17" font-weight="600" dx="8" fill="#425466">tok/s</tspan></text>
+  <text x="548" y="283" font-size="17" fill="#425466"><tspan font-weight="700" fill="#047857">cold</tspan> · 2.71x</text>
+  <text x="52" y="316" font-size="15" fill="#425466">Hy4.1-flash 220B, unseen-prompt cold decode vs untuned CPU offload. Default settings.</text>
 </g>
 
 <g transform="translate(975 134) scale(0.8)">

@@ -1,4 +1,4 @@
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals_v2/chonk_v24_hero_dark.svg"><img src="docs/visuals_v2/chonk_v24_hero_light.svg" alt="chonk.cpp v2.4: sparse MoE inference on one NVIDIA GPU with standard GGUFs. Cold decode with unpruned routing on V3sr Hy4.1-flash IQ2_M-Q6p: 101.1 tok/s default (103.4 fused) on one RTX 5090 (5.77x to 5.90x vs untuned CPU offload), 94.3 tok/s on one RTX 6000 Ada (5.21x), 41.8 tok/s on one RTX 3090 (2.71x). NemoChonk-95B at 93.0 tok/s on one RTX 3090 (90.6 default, 4.09x)."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals_v2/chonk_v24_hero_dark.svg"><img src="docs/visuals_v2/chonk_v24_hero_light.svg" alt="chonk.cpp v2.4: sparse MoE inference on one NVIDIA GPU with standard GGUFs. Cold decode with unpruned routing on V3sr Hy4.1-flash IQ2_M-Q6p: 101.1 tok/s on one RTX 5090 (5.77x vs untuned CPU offload), 94.3 tok/s on one RTX 6000 Ada (5.21x), 41.8 tok/s on one RTX 3090 (2.71x)."></picture>
 
 **chonk.cpp runs sparse MoE models on a single GPU.** It keeps hot experts in VRAM and streams the rest from system RAM or NVMe. It supports CUDA and Vulkan. The [model library](#supported-models) covers 12 to 48 GB NVIDIA GPUs with standard GGUFs for **Hy4.1-flash (220B)**, **NemoChonk-95B**, **GLM-5.4 (754B)** and **Qwen4-35B-A3B**.
 
@@ -224,15 +224,15 @@ Decode in tok/s with unpruned routing. NemoChonk used [ISTA-DASLab GSQ-RCO](http
 
 | Model | GPU / mode | VRAM / Pinned RAM | Baseline cold | chonk cold | Speedup | Warm | Edit |
 | - | - | -: | -: | -: | -: | -: | -: |
-| NemoChonk-95B | RTX 3090 24 GB, `IQ3_XXS` + MTP-2 | 19.8 / 30.5 GiB | 22.74 (`-ot`) | **93.04*** | **4.09x** | 101.35 | 90.44 |
+| NemoChonk-95B | RTX 3090 24 GB, `IQ3_XXS` + MTP-2 (v2.4.1) | 22.6 / 33.8 GiB | 24.22 (`-ot`) | **85.89** | **3.55x** | 105.13 | 84.02 |
 | NemoChonk-95B | RTX 4090 24 GB, `IQ3_XXS` + MTP-2 (v2.4.1) | 22.6 / 33.7 GiB | 29.59 (`-ot`) | **101.87** | **3.44x** | 127.48 | 103.55 |
 | NemoChonk-95B | RTX 6000 Ada 48 GB, `IQ3_XXS` + MTP-2 (v2.4.1) | 37.5 / 33.7 GiB | 41.75 (`-ot`) | **134.34** | **3.22x** | 170.69 | 122.62 |
 | GLM-5.4 (754B) | RTX 3090 24 GB, GSQ-RCO `IQ1_M` + HostTier | 21.6 / 23.0 GiB HostTier | 0.27 (IOCP) | **1.29-1.35** | - | 1.29-1.35 | - |
 
-*\*NemoChonk-95B 93.04 tok/s on RTX 3090 ran with `CHONK_HY4_FUSED_OPS=1`; with the flag off it ran 90.62 tok/s Cold (3.99x) and 101.45 tok/s Warm (and 85.89 Cold / 105.13 Warm on the v2.4.1 matched prompt set; `--chonk-fast` reached 110.70 Warm / 101.28 Edit on 3090 and 132.21 Warm on 4090 at 0.005647 KLD).*<br>*Cold and Warm use geometric means over 3 and 2 unseen prompts respectively, excluding prefill. Compare within each GPU row.*<br>
+*On v2.4.0, NemoChonk-95B on RTX 3090 ran 90.62 tok/s Cold (3.99x vs 22.74 `-ot`) and 101.45 Warm by default (93.04 Cold with `CHONK_HY4_FUSED_OPS=1`). On the v2.4.1 matched sweep, opt-in `--chonk-fast` reached 110.70 Warm / 101.28 Edit on RTX 3090 and 132.21 Warm on RTX 4090 at 0.005647 KLD.*<br>*Cold and Warm use geometric means over 3 and 2 unseen prompts respectively, excluding prefill. Compare within each GPU row.*<br>
 *`-ot` uses untuned CPU expert offload. Hy4.1-flash and NemoChonk had zero measured direct NVMe traffic. [Benchmark guide](docs/BENCHMARKS.md).*
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts_v2/card_v24_cold_speedups_dark.png"><img src="docs/charts_v2/card_v24_cold_speedups_light.png" width="1200" alt="chonk.cpp v2.4 cold decode speedups vs untuned CPU expert offload across RTX 3090, RTX 4090, and RTX 5090"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/charts_v2/card_v24_cold_speedups_dark.png"><img src="docs/charts_v2/card_v24_cold_speedups_light.png" width="1200" alt="chonk.cpp v2.4 cold decode speedups vs untuned CPU expert offload across RTX 3090, RTX 4090, RTX 5090, and RTX 6000 Ada"></picture>
 
 ## Multi-User Serving & Live Race
 
