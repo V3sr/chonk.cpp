@@ -246,9 +246,20 @@ def test_ci_preflight_workflow_exists_and_valid() -> None:
     triggers = data.get("on") or data.get(True)
     assert "main" in triggers["push"]["branches"]
     assert "main" in triggers["pull_request"]["branches"]
-    steps = data["jobs"]["preflight"]["steps"]
+    jobs = data["jobs"]
+    assert {"preflight", "engine-ctest", "windows-installer-ps51"}.issubset(jobs.keys())
+    steps = jobs["preflight"]["steps"]
     assert any("pytest tests/" in s.get("run", "") for s in steps)
     assert any("pillow" in s.get("run", "") for s in steps)
+    ctest_runs = "\n".join(s.get("run", "") for s in jobs["engine-ctest"]["steps"])
+    assert "-DGGML_CUDA=OFF" in ctest_runs
+    assert "-DLLAMA_BUILD_TESTS=ON" in ctest_runs
+    assert "ctest --test-dir llama_build" in ctest_runs
+    win_runs = "\n".join(s.get("run", "") for s in jobs["windows-installer-ps51"]["steps"])
+    assert jobs["windows-installer-ps51"]["runs-on"] == "windows-latest"
+    assert "-ExecutionPolicy Restricted" in win_runs
+    assert "-ExecutionPolicy Bypass" in win_runs
+    assert "-Encoding OEM" in win_runs
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ scripts/check_v30_seams.py text eol=lf
 scripts/analyze_glm54_trace.py text eol=lf
 .gitattributes text eol=lf
 scripts/v241_4flow_regression_gate.py text eol=lf
+scripts/lint_gguf_schema.py text eol=lf
 tests/*.py text eol=lf
 .github/workflows/*.yml text eol=lf
 
