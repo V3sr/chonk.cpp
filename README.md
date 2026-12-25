@@ -204,27 +204,26 @@ llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --ple Qwen4-35B-A3B-
 
 ### Hy4.1-flash (220B)
 
-v2.4.0 decode in tok/s with unpruned routing on [Xylolabs GGUFs](https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF). The `IQ2_M` runs paired the pre-23:05Z weights with the [V3sr DFly2.1 Q4_K_M draft](https://huggingface.co/V3sr/Hy4.1-flash-chonk-GGUF).
+v2.4.0 decode in tok/s with unpruned routing on [Xylolabs GGUFs](https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF) (`IQ2_M` pre-23:05Z weights paired with the [V3sr DFly2.1 Q4_K_M draft](https://huggingface.co/V3sr/Hy4.1-flash-chonk-GGUF)).
 
-| GPU | Model and draft | `-ot` cold | chonk cold | Speedup | Warm | Edit | JSON |
-| - | - | -: | -: | -: | -: | -: | -: |
-| RTX 3090 24 GB | `IQ2_M` + DFly2.1 | 17.17 | **38.97** | **2.27x** | 39.75 | 38.00 | 40.51 |
-| RTX 4090 24 GB | `IQ4_XS`, no draft | 12.63 | **23.91** | **1.89x** | 23.02 | 22.43 | N/A |
-| RTX 5090 32 GB | `IQ2_M` + DFly2.1, default | 23.18 | **68.98** | **2.98x** | 85.98 | 85.48 | 103.71 |
-| RTX 5090 32 GB | `IQ2_M` + DFly2.1, fused | 23.18 | **82.48** | **3.56x** | 82.69 | 83.81 | 102.05 |
+| GPU | Model and draft | VRAM / Pinned RAM | `-ot` cold | chonk cold | Speedup | Warm | Edit | JSON |
+| - | - | -: | -: | -: | -: | -: | -: | -: |
+| RTX 3090 24 GB | `IQ2_M` + DFly2.1 | 22.1 / 44.9 GiB | 17.17 | **38.97** | **2.27x** | 39.75 | 38.00 | 40.51 |
+| RTX 5090 32 GB | `IQ2_M` + DFly2.1, default | 29.0 / ~45 GiB | 23.18 | **68.98** | **2.98x** | 85.98 | 85.48 | 103.71 |
+| RTX 5090 32 GB | `IQ2_M` + DFly2.1, fused | 29.0 / ~45 GiB | 23.18 | **82.48** | **3.56x** | 82.69 | 83.81 | 102.05 |
 
-12 GB, 16 GB, and 48 GB cards pending ([share yours in GitHub Discussions](https://github.com/V3sr/chonk.cpp/discussions)).
+*4-bit quantization (RTX 4090 24 GB, Xylolabs IQ4_XS, no draft): 23.91 tok/s Cold (1.89x vs 12.63 -ot), 23.02 Warm, 22.43 Edit (raw DFly2.1 without fast routing ran 20.03 Cold). RTX 4090 IQ2_M and 12/16/48 GB card sweeps are queued for v2.4.1 ([share yours in GitHub Discussions](https://github.com/V3sr/chonk.cpp/discussions)).*
 
-On RTX 5090, `CHONK_HY4_FUSED_OPS=1` raised cold decode by **19.6%**. Without a draft, PP5.6K prefill reached **746.8 tok/s** on 5,570 tokens. On RTX 4090, `IQ4_XS` ran faster without a draft (23.91 vs 20.03 tok/s cold).
+On RTX 5090, `CHONK_HY4_FUSED_OPS=1` raised cold decode by **19.6%**. Without a draft, PP5.6K prefill reached **746.8 tok/s** on 5,570 tokens.
 
 ### NemoChonk-95B and GLM-5.4 (754B)
 
 Decode in tok/s on RTX 3090 24 GB with unpruned routing. NemoChonk used [ISTA-DASLab GSQ-RCO](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) with `mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf`. GLM-5.4 used NVMe and matched the IOCP baseline bit for bit.
 
-| Model | GGUF and mode | Baseline cold | chonk cold | Speedup | Warm | Edit |
-| - | - | -: | -: | -: | -: | -: |
-| NemoChonk-95B | `IQ3_XXS` + MTP-2 | 22.74 (`-ot`) | **93.04** | **4.09x** | 101.35 | 90.44 |
-| GLM-5.4 (754B) | GSQ-RCO `IQ1_M` + HostTier | 0.27 (IOCP) | **1.29-1.35** | - | 1.29-1.35 | - |
+| Model | GGUF and mode | VRAM / Pinned RAM | Baseline cold | chonk cold | Speedup | Warm | Edit |
+| - | - | -: | -: | -: | -: | -: | -: |
+| NemoChonk-95B | `IQ3_XXS` + MTP-2 | 19.8 / 30.5 GiB | 22.74 (`-ot`) | **93.04** | **4.09x** | 101.35 | 90.44 |
+| GLM-5.4 (754B) | GSQ-RCO `IQ1_M` + HostTier | 21.6 / 23.0 GiB HostTier | 0.27 (IOCP) | **1.29-1.35** | - | 1.29-1.35 | - |
 
 *Cold and Warm use geometric means over 3 and 2 unseen prompts respectively, excluding prefill. Compare within each GPU row. The 5090 used different prompts.*<br>
 *`-ot` uses untuned CPU expert offload. Hy4.1-flash and NemoChonk had zero measured direct NVMe traffic. [Benchmark guide](docs/BENCHMARKS.md).*
