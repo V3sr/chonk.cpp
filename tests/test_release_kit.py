@@ -373,7 +373,7 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
     assert "09d3048" not in readme, "Stale 09d3048 reference found in README.md"
     assert "865.6" not in readme, "Stale 865.6 reference found in README.md"
     assert "80ca635e13fe0baadbb82861e5937b0400ce7ba2" in readme
-    assert "5234e8a3778cffc64ef9724629a20f35d79430bd" in readme
+    assert "5385768b1498e325167026d9a91bfeb3db36595c" in readme
     assert "2f2ac13" in readme
     assert "scripts/install.sh" in readme
     assert "scripts/install.ps1" in readme
@@ -396,8 +396,8 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
     assert "card5_v11_to_v20" not in readme, "Obsolete v1.1-to-v2.0 card5 left in README.md"
     assert not (ROOT / "docs/visuals_v2/chonk_v2_viral_race_readme.gif").exists()
     assert (ROOT / "docs/visuals_v2/social_preview_v2.png").is_file()
-    assert len(list((ROOT / "docs/visuals_v2").iterdir())) == 14
-    assert len(list((ROOT / "docs/charts_v2").iterdir())) == 22
+    assert len(list((ROOT / "docs/visuals_v2").iterdir())) == 6
+    assert len(list((ROOT / "docs/charts_v2").iterdir())) == 8
     for ex in ("examples/chonk_swarm_demo.py", "examples/chonk_best_of_n.py", "examples/chonk_pr_audit_swarm.py"):
         assert (ROOT / ex).is_file(), f"Missing workflow example: {ex}"
     # Confirm every relative markdown file/image link and HTML src/srcset in README resolves on disk
@@ -433,7 +433,7 @@ def test_release_workflow_engine_p0_p1_gates() -> None:
 
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
-    assert data["env"]["CHONK_ENGINE_COMMIT"] == "5234e8a3778cffc64ef9724629a20f35d79430bd"
+    assert data["env"]["CHONK_ENGINE_COMMIT"] == "5385768b1498e325167026d9a91bfeb3db36595c"
     for legacy in ("use_v2_0", "apply_v2", "v1.1"):
         assert legacy not in raw, f"Legacy build mode left in the release workflow: {legacy}"
 
@@ -457,6 +457,8 @@ def test_release_workflow_engine_p0_p1_gates() -> None:
     assert "chonk_v2_4_sha256=${V24_SHA256}\nEOF\n" in linux_pkg
     assert 'Get-FileHash -Algorithm SHA256 "patches/chonk-v2.4.patch"' in win_pkg
     assert 'chonk_v2_4_sha256=$v24Sha256\n"@' in win_pkg
+    assert 'cp scripts/analyze_glm54_trace.py "${STAGE}/scripts/analyze_glm54_trace.py"' in linux_pkg
+    assert 'Copy-Item "scripts\\analyze_glm54_trace.py" (Join-Path $scriptsStage "analyze_glm54_trace.py") -Force' in win_pkg
     assert "python3 scripts/verify_linux_bundle_isa.py" in linux_pkg
     assert "python scripts/verify_windows_bundle_dlls.py" in win_pkg
 

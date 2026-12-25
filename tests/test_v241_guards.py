@@ -355,7 +355,7 @@ def test_v241_4flow_regression_gate_self_test_subprocess():
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "SELF-TEST RESULT: ALL PASS (7/7)" in proc.stdout
+    assert "SELF-TEST RESULT: ALL PASS (8/8)" in proc.stdout
 
 
 def test_v241_4flow_regression_gate_module_api():
@@ -369,15 +369,68 @@ def test_v241_4flow_regression_gate_module_api():
 
     base = mod.normalize_receipt({
         "label": "base",
-        "flows": {"cold_novel": 30.0, "long_ctx_decode": 40.0, "cpu_mmproj_vision": 25.0, "iterative_edit": 32.0},
+        "flows": {
+            "cold_novel": 30.0,
+            "long_ctx_decode": {"tps": 40.0, "pp_tps": 1200.0},
+            "cpu_mmproj_vision": 25.0,
+            "iterative_edit": 32.0,
+        },
     }, role="baseline")
     cand_bad = mod.normalize_receipt({
         "label": "cand",
-        "flows": {"cold_novel": 30.0, "p81k": 38.48, "cpu_mmproj_vision": 22.125, "iterative_edit": 32.0},
+        "flows": {
+            "cold_novel": 30.0,
+            "p81k": {"tps": 38.48, "pp_tps": 1200.0},
+            "cpu_mmproj_vision": 22.125,
+            "iterative_edit": 32.0,
+        },
     }, role="candidate")
     verdict = mod.evaluate_gate(base, cand_bad, max_regression_pct=3.0)
     assert verdict.verdict == "FAIL"
     assert set(verdict.failing_flows) == {"long_ctx_decode", "cpu_mmproj_vision"}
+
+    # p64k alias is rejected and missing pp_tps fails closed
+    assert "p64k" not in mod.FLOW_ALIASES["long_ctx_decode"]
+    assert "p64k_p81k" not in mod.FLOW_ALIASES["long_ctx_decode"]
+    assert "p64k_decode_tps" not in mod.FLOW_ALIASES["long_ctx_decode"]
+    cand_no_pp = mod.normalize_receipt({
+        "label": "cand_no_pp",
+        "flows": {"cold_novel": 30.0, "long_ctx_decode": 40.0, "cpu_mmproj_vision": 25.0, "iterative_edit": 32.0},
+    }, role="candidate")
+    verdict_no_pp = mod.evaluate_gate(base, cand_no_pp, max_regression_pct=3.0)
+    assert verdict_no_pp.verdict == "FAIL"
+    assert verdict_no_pp.failing_flows == ("long_ctx_decode",)
+
+
+# ---------------------------------------------------------------- v2.4.2 launcher & alias regressions
+
+
+def test_v242_model_pack_aliases_glm54_and_nemo422b():
+    packs = {p.alias: p for p in cl.MODEL_PACKS}
+    assert packs["glm54"].repo == "V3sr/GLM-5.4-chonk-GGUF"
+    assert packs["glm54"].default_quant == "IQ2_XS"
+    assert packs["nemo422b"].repo == "V3sr/NemoChonk-Flash-422B-A24B-chonk-GGUF"
+    assert packs["nemo422b"].default_quant == "IQ2_M"
+    assert "glm54" in cl.COMMAND_HELP and "nemo422b" in cl.COMMAND_HELP
+
+
+def test_v242_split_model_low_cache_warning_uses_total_shards(tmp_path):
+    shard1 = tmp_path / "Hy4.1-flash-IQ2_M-Q6p-00001-of-00002.gguf"
+    shard2 = tmp_path / "Hy4.1-flash-IQ2_M-Q6p-00002-of-00002.gguf"
+    shard1.write_bytes(b"\0" * (2 * 1024 * 1024))
+    shard2.write_bytes(b"\0" * (2 * 1024 * 1024))
+    p = plan(str(shard1), gib=24)
+    # 4 MiB total shards * 0.90 = 3.6 MiB -> cache_mib=0.5 triggers <25% warning;
+    # if only shard1 (2 MiB) were read, 0.5 / 1.8 = 27.8% would wrongly suppress it.
+    warnings = cl.collect_launch_warnings(p, model=shard1, cache_mib=0.5)
+    assert any("covers only ~" in w for w in warnings)
+
+
+def test_v242_hy41_chonk_fast_note_mentions_unverified_router():
+    p = plan("Hy4.1-flash-IQ2_M-Q6p-00001-of-00002.gguf", gib=24, chonk_fast=True)
+    assert any("CHONK_FAST_ALLOW_UNVERIFIED_ROUTER=1" in n for n in p.notes)
+    p_nemo = plan("NemoChonk-Nano-95B-Q8_0-MXFP4.gguf", gib=24, chonk_fast=True)
+    assert not any("CHONK_FAST_ALLOW_UNVERIFIED_ROUTER=1" in n for n in p_nemo.notes)
 
 
 # ---------------------------------------------------------------- ASCII + LF hygiene

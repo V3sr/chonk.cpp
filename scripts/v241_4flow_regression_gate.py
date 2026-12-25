@@ -39,7 +39,7 @@ REQUIRED_FLOWS: tuple[str, ...] = (
 
 FLOW_LABELS: dict[str, str] = {
     "cold_novel": "Cold Novel (geomean)",
-    "long_ctx_decode": "Long-Ctx Decode (p64k/p81k)",
+    "long_ctx_decode": "Long-Ctx Decode (p81k)",
     "cpu_mmproj_vision": "CPU-mmproj Vision Decode",
     "iterative_edit": "Iterative Code Edit (192t)",
 }
@@ -55,13 +55,10 @@ FLOW_ALIASES: dict[str, tuple[str, ...]] = {
     "long_ctx_decode": (
         "long_ctx_decode",
         "p81k",
-        "p64k",
-        "p64k_p81k",
         "long_context_decode",
         "long_ctx",
         "long_ctx_decode_tps",
         "p81k_decode_tps",
-        "p64k_decode_tps",
     ),
     "cpu_mmproj_vision": (
         "cpu_mmproj_vision",
@@ -502,10 +499,15 @@ def evaluate_gate(
 
         delta_pct = ((c_sample.tps - b_sample.tps) / b_sample.tps) * 100.0
         pp_delta_pct: float | None = None
-        if b_sample.pp_tps is not None and c_sample.pp_tps is not None:
+        reasons: list[str] = []
+        if flow == "long_ctx_decode":
+            if b_sample.pp_tps is None or b_sample.pp_tps <= 0.0:
+                reasons.append("MISSING_LONG_CTX_PP_TPS(baseline)")
+            if c_sample.pp_tps is None or c_sample.pp_tps <= 0.0:
+                reasons.append("MISSING_LONG_CTX_PP_TPS(candidate)")
+        if b_sample.pp_tps is not None and b_sample.pp_tps > 0.0 and c_sample.pp_tps is not None and c_sample.pp_tps > 0.0:
             pp_delta_pct = ((c_sample.pp_tps - b_sample.pp_tps) / b_sample.pp_tps) * 100.0
 
-        reasons: list[str] = []
         if delta_pct < min_delta_pct:
             reasons.append(f"DECODE_REGRESSION({delta_pct:+.2f}% < {min_delta_pct:+.2f}%)")
         if pp_delta_pct is not None and pp_delta_pct < min_delta_pct:
@@ -710,7 +712,7 @@ def run_self_test() -> int:
         "mode": "lossless",
         "flows": {
             "cold_novel": 33.15,
-            "long_ctx_decode": 42.50,
+            "long_ctx_decode": {"tps": 42.50, "pp_tps": 1480.0},
             "cpu_mmproj_vision": round(28.40 * (1.0 - 0.115), 4),
             "iterative_edit": 31.80,
         },
@@ -736,7 +738,7 @@ def run_self_test() -> int:
         "mode": "lossless",
         "flows": {
             "cold_novel": 33.50,
-            "long_ctx_decode": 42.60,
+            "long_ctx_decode": {"tps": 42.60, "pp_tps": 1480.0},
             "cpu_mmproj_vision": 28.45,
             "iterative_edit": round(31.79 * (1.0 - 0.199), 4),
         },
@@ -762,7 +764,7 @@ def run_self_test() -> int:
         "mode": "lossless",
         "flows": {
             "cold_novel": 0.0,
-            "long_ctx_decode": 42.50,
+            "long_ctx_decode": {"tps": 42.50, "pp_tps": 1480.0},
             # cpu_mmproj_vision intentionally missing
             "iterative_edit": -5.0,
         },
@@ -797,7 +799,7 @@ def run_self_test() -> int:
             }
         },
     }
-    v24_base_extra = {"flows": {"long_ctx_decode": 62.0, "cpu_mmproj_vision": 54.0}}
+    v24_base_extra = {"flows": {"long_ctx_decode": {"tps": 62.0, "pp_tps": 1480.0}, "cpu_mmproj_vision": 54.0}}
     v24_cand_fast_ok = {
         "benchmark_hygiene": "3_bucket_strict",
         "gpu_tier": "3090",
@@ -815,7 +817,7 @@ def run_self_test() -> int:
             }
         },
     }
-    v24_cand_extra = {"flows": {"long_ctx_decode": 61.5, "cpu_mmproj_vision": 53.8}}
+    v24_cand_extra = {"flows": {"long_ctx_decode": {"tps": 61.5, "pp_tps": 1475.0}, "cpu_mmproj_vision": 53.8}}
     res_v24_ok = evaluate_gate(
         normalize_receipt(v24_base, role="baseline", extra=v24_base_extra),
         normalize_receipt(v24_cand_fast_ok, role="candidate", extra=v24_cand_extra),
@@ -843,6 +845,31 @@ def run_self_test() -> int:
         "case_7_kld_gate_rejects_0.3638",
         res_kld_fail.verdict == "FAIL" and res_kld_fail.kld_status == "FAIL",
         res_kld_fail.summary,
+    )
+
+    # (viii) Missing long_ctx_decode pp_tps fails closed
+    cand_no_pp = {
+        "label": "v2.4.2_missing_pp",
+        "mode": "lossless",
+        "flows": {
+            "cold_novel": 33.40,
+            "long_ctx_decode": 42.50,
+            "cpu_mmproj_vision": 28.40,
+            "iterative_edit": 31.80,
+        },
+    }
+    res_no_pp = evaluate_gate(
+        normalize_receipt(base_4flow, role="baseline"),
+        normalize_receipt(cand_no_pp, role="candidate"),
+        max_regression_pct=3.0,
+    )
+    no_pp_row = next(f for f in res_no_pp.flows if f.flow == "long_ctx_decode")
+    record(
+        "case_8_missing_long_ctx_pp_tps_fail_closed",
+        res_no_pp.verdict == "FAIL"
+        and res_no_pp.failing_flows == ("long_ctx_decode",)
+        and "MISSING_LONG_CTX_PP_TPS" in no_pp_row.reason,
+        f"verdict={res_no_pp.verdict} reason={no_pp_row.reason}",
     )
 
     print("=== v241_4flow_regression_gate.py --self-test ===")

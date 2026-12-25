@@ -131,6 +131,7 @@ if ($Version -eq "latest") {
 
 $sumsUrl = "$downloadBase/SHA256SUMS.txt"
 $targetSuffix = "windows-x64-$effBackend.zip"
+$InstallDir = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)).TrimEnd('\', '/')
 $shimBinDir = Join-Path $InstallDir "bin"
 $shimCmdPath = Join-Path $shimBinDir "chonk.cmd"
 
@@ -233,7 +234,7 @@ set "CHONK_HOME=%~dp0.."
 "$pyExe" -B "%CHONK_HOME%\chonk_launch.py" --bin-dir "%CHONK_HOME%\bin" --backend $effBackend --os windows %*
 exit /b %ERRORLEVEL%
 "@
-    Set-Content -LiteralPath (Join-Path $stageDir "bin\chonk.cmd") -Value $cmdShim -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $stageDir "bin\chonk.cmd") -Value $cmdShim -Encoding OEM
 
     $movedExisting = $false
     try {
