@@ -195,7 +195,7 @@ jobs:
           try {
             $pyExe = (Get-Command python -CommandType Application | Select-Object -First 1).Source
             $stubPy = Join-Path $tmpRoot "chonk_launch.py"
-            Set-Content -LiteralPath $stubPy -Value "import sys; print('OK:' + ' '.join(sys.argv[1:]))" -Encoding ASCII
+            Set-Content -LiteralPath $stubPy -Value "import os, sys; bd = sys.argv[2]; assert os.path.isdir(bd), bd; print('OK:' + bd.encode('unicode_escape').decode('ascii'))" -Encoding ASCII
             $cmdShim = @"
           @echo off
           setlocal
@@ -210,7 +210,7 @@ jobs:
               throw "OEM chonk.cmd failed under cmd.exe (exit=$LASTEXITCODE): $cmdOut"
             }
             $cmdText = ($cmdOut | Out-String).Trim()
-            if (-not $cmdText.Contains("OK:") -or -not $cmdText.Contains("chonk_oem_J${umlaut}rgen")) {
+            if (-not $cmdText.Contains("OK:") -or -not $cmdText.Contains("chonk_oem_J\xfcrgen")) {
               throw "OEM chonk.cmd path mangled under cmd.exe: $cmdText"
             }
             Write-Host "Confirmed OEM chonk.cmd non-ASCII execution: $cmdText"
