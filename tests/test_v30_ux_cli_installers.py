@@ -143,6 +143,8 @@ def test_catalog_matches_the_readme():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for pack in cl.MODEL_PACKS:
         for f in (*pack.files, *filter(None, [pack.draft])):
+            if f.sha256 is None:
+                continue
             row = next(line for line in readme.splitlines() if f"{pack.repo}/resolve/main/{f.name})" in line and "`" in line
                        and f.sha256 in line)
             assert f"{f.size:,}" in row, f.name

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag, e.g. v2.3.0 (required unless running from a tag)"
+        description: "Release tag, e.g. v2.4.0 (required unless running from a tag)"
         required: false
         type: string
         default: ""
@@ -24,8 +24,8 @@ permissions:
 
 env:
   LLAMA_CPP_BASE_SHA: "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
-  # Engine commit that patches/chonk-v2.3.patch was exported from.
-  CHONK_ENGINE_COMMIT: "f1abcd2faf7bb445cf104796d40e75a8e8204f25"
+  # Engine commit that patches/chonk-v2.4.patch was exported from (update once final v2.4 engine commit lands).
+  CHONK_ENGINE_COMMIT: "f6a079df94c24a7d56dbce707f8c22e0aae410ce"
   CUDA_VERSION: "12.8.0"
   CUDA_ARCHS: "75;80;86;89;120a-real"
   VULKAN_VERSION: "1.4.357.0"
@@ -158,7 +158,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ hashFiles('patches/chonk-v2.3.patch') }}
+          key: ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-${{ hashFiles('patches/chonk-v2.4.patch') }}
           restore-keys: |
             ccache-${{ matrix.target }}-${{ env.LLAMA_CPP_BASE_SHA }}-
 
@@ -295,8 +295,8 @@ jobs:
         run: |
           set -euo pipefail
           git -C llama_src config core.longpaths true
-          PATCH="${GITHUB_WORKSPACE}/patches/chonk-v2.3.patch"
-          echo "Applying patches/chonk-v2.3.patch (engine ${CHONK_ENGINE_COMMIT})..."
+          PATCH="${GITHUB_WORKSPACE}/patches/chonk-v2.4.patch"
+          echo "Applying patches/chonk-v2.4.patch (engine ${CHONK_ENGINE_COMMIT})..."
           git -C llama_src apply --whitespace=error --check "${PATCH}"
           git -C llama_src apply --whitespace=error "${PATCH}"
 
@@ -442,7 +442,7 @@ jobs:
 
           python3 scripts/verify_linux_bundle_isa.py "${STAGE}"
 
-          V23_SHA256="$(sha256sum patches/chonk-v2.3.patch | awk '{print $1}')"
+          V24_SHA256="$(sha256sum patches/chonk-v2.4.patch | awk '{print $1}')"
           cat > "${STAGE}/BUNDLE_INFO.txt" <<EOF
           chonk.cpp prebuilt release
           version=${VERSION}
@@ -451,9 +451,9 @@ jobs:
           cpu_isa=x86-64-avx2-fma
           llama_cpp_base=${LLAMA_CPP_BASE_SHA}
           engine_commit=${CHONK_ENGINE_COMMIT}
-          engine_v2_3_commit=${CHONK_ENGINE_COMMIT}
+          engine_v2_4_commit=${CHONK_ENGINE_COMMIT}
           cuda_archs=${CUDA_ARCHS}
-          chonk_v2_3_sha256=${V23_SHA256}
+          chonk_v2_4_sha256=${V24_SHA256}
           EOF
 
           tar --sort=name --owner=0 --group=0 --numeric-owner -C dist -czf "dist/${BUNDLE_NAME}.tar.gz" "${BUNDLE_NAME}"
@@ -518,7 +518,7 @@ jobs:
           python scripts/verify_windows_bundle_dlls.py "$stage" --backend "${{ matrix.backend }}"
           if ($LASTEXITCODE -ne 0) { throw "Windows bundle dependency check failed" }
 
-          $v23Sha256 = (Get-FileHash -Algorithm SHA256 "patches/chonk-v2.3.patch").Hash.ToLowerInvariant()
+          $v24Sha256 = (Get-FileHash -Algorithm SHA256 "patches/chonk-v2.4.patch").Hash.ToLowerInvariant()
           @"
           chonk.cpp prebuilt release
           version=$version
@@ -527,9 +527,9 @@ jobs:
           cpu_isa=x86-64-avx2-fma
           llama_cpp_base=$env:LLAMA_CPP_BASE_SHA
           engine_commit=$env:CHONK_ENGINE_COMMIT
-          engine_v2_3_commit=$env:CHONK_ENGINE_COMMIT
+          engine_v2_4_commit=$env:CHONK_ENGINE_COMMIT
           cuda_archs=$env:CUDA_ARCHS
-          chonk_v2_3_sha256=$v23Sha256
+          chonk_v2_4_sha256=$v24Sha256
           "@ | Set-Content -Path (Join-Path $stage "BUNDLE_INFO.txt") -Encoding UTF8
 
           $zipPath = Join-Path "dist" "$bundleName.zip"

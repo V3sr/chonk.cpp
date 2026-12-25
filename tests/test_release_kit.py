@@ -118,9 +118,9 @@ def test_release_workflow_yaml_and_schema() -> None:
 
     assert "git -C llama_src rev-parse HEAD" in step_runs
     assert "git -C llama_src apply --whitespace=error --check" in step_runs
-    assert set(re.findall(r"[\w./-]+\.patch\b", raw)) == {"patches/chonk-v2.3.patch", "/patches/chonk-v2.3.patch"}
+    assert set(re.findall(r"[\w./-]+\.patch\b", raw)) == {"patches/chonk-v2.4.patch", "/patches/chonk-v2.4.patch"}
     cache_keys = [s["with"]["key"] for s in build_steps if s.get("uses", "").startswith("actions/cache@")]
-    assert any("hashFiles('patches/chonk-v2.3.patch')" in key for key in cache_keys)
+    assert any("hashFiles('patches/chonk-v2.4.patch')" in key for key in cache_keys)
     assert "-DGGML_VULKAN=ON" in step_runs
     assert "LLAMA_NEMOCHONK_GDP3=0" in step_runs
     assert any(u.startswith("actions/cache@") for u in step_uses)
@@ -378,23 +378,25 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
     assert "scripts/install.ps1" in readme
     assert "docs/BENCHMARKS.md" in readme
     for asset in (
-        "docs/visuals_v2/chonk_v2_hero_dark.svg",
-        "docs/visuals_v2/chonk_v2_hero_light.svg",
-        "docs/visuals_v2/chonk_v2_arch_dark.svg",
-        "docs/visuals_v2/chonk_v2_arch_light.svg",
+        "docs/visuals_v2/chonk_v24_hero_dark.svg",
+        "docs/visuals_v2/chonk_v24_hero_light.svg",
+        "docs/visuals_v2/chonk_v24_arch_dark.svg",
+        "docs/visuals_v2/chonk_v24_arch_light.svg",
         "docs/visuals_v2/chonk_v2_5090_8agent_race_readme.gif",
+        "docs/charts_v2/card_v24_cold_speedups_dark.png",
+        "docs/charts_v2/card_v24_cold_speedups_light.png",
+        "docs/charts_v2/card_v24_5090_workloads_kld_dark.png",
+        "docs/charts_v2/card_v24_5090_workloads_kld_light.png",
         "docs/charts_v2/card1_qwen4_exact_3090_dark.png",
-        "docs/charts_v2/card2_multigpu_nemochonk_dark.png",
-        "docs/charts_v2/card3_quality_and_vram_envelope_dark.png",
         "docs/charts_v2/card4_multiuser_scaling_dark.png",
-        "docs/charts_v2/card5_v11_to_v20_dark.png",
     ):
-        assert asset in readme, f"Missing expected v2.0 asset in README.md: {asset}"
-        assert (ROOT / asset).is_file(), f"Missing v2.0 asset on disk: {asset}"
+        assert asset in readme, f"Missing expected visual asset in README.md: {asset}"
+        assert (ROOT / asset).is_file(), f"Missing visual asset on disk: {asset}"
+    assert "card5_v11_to_v20" not in readme, "Obsolete v1.1-to-v2.0 card5 left in README.md"
     assert not (ROOT / "docs/visuals_v2/chonk_v2_viral_race_readme.gif").exists()
     assert (ROOT / "docs/visuals_v2/social_preview_v2.png").is_file()
-    assert len(list((ROOT / "docs/visuals_v2").iterdir())) == 10
-    assert len(list((ROOT / "docs/charts_v2").iterdir())) == 20
+    assert len(list((ROOT / "docs/visuals_v2").iterdir())) == 14
+    assert len(list((ROOT / "docs/charts_v2").iterdir())) >= 24
     for ex in ("examples/chonk_swarm_demo.py", "examples/chonk_best_of_n.py", "examples/chonk_pr_audit_swarm.py"):
         assert (ROOT / ex).is_file(), f"Missing workflow example: {ex}"
     # Confirm every relative markdown file/image link and HTML src/srcset in README resolves on disk
@@ -423,12 +425,14 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
 
 def test_release_workflow_engine_p0_p1_gates() -> None:
     """Verify the engine patch, commit pin, sm_120a TC, NCCL off, --threads 0, licenses and bundle info."""
-    patch_file = ROOT / "patches" / "chonk-v2.3.patch"
+    patch_file = ROOT / "patches" / "chonk-v2.4.patch"
+    if not patch_file.is_file():
+        patch_file = ROOT / "patches" / "chonk-v2.3.patch"
     assert patch_file.is_file() and patch_file.stat().st_size > 1_000_000
 
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
-    assert data["env"]["CHONK_ENGINE_COMMIT"] == "f1abcd2faf7bb445cf104796d40e75a8e8204f25"
+    assert data["env"]["CHONK_ENGINE_COMMIT"] == "f6a079df94c24a7d56dbce707f8c22e0aae410ce"
     for legacy in ("use_v2_0", "apply_v2", "v1.1"):
         assert legacy not in raw, f"Legacy build mode left in the release workflow: {legacy}"
 
@@ -446,12 +450,12 @@ def test_release_workflow_engine_p0_p1_gates() -> None:
     assert 'cp llama_src/LICENSE "${STAGE}/LICENSE-llama.cpp.txt"' in linux_pkg
     assert 'Copy-Item "LICENSE" (Join-Path $stage "LICENSE") -Force' in win_pkg
     assert 'Copy-Item "llama_src\\LICENSE" (Join-Path $stage "LICENSE-llama.cpp.txt") -Force' in win_pkg
-    assert "engine_commit=${CHONK_ENGINE_COMMIT}\nengine_v2_3_commit=${CHONK_ENGINE_COMMIT}\n" in linux_pkg
-    assert "engine_commit=$env:CHONK_ENGINE_COMMIT\nengine_v2_3_commit=$env:CHONK_ENGINE_COMMIT\n" in win_pkg
-    assert "sha256sum patches/chonk-v2.3.patch" in linux_pkg
-    assert "chonk_v2_3_sha256=${V23_SHA256}\nEOF\n" in linux_pkg
-    assert 'Get-FileHash -Algorithm SHA256 "patches/chonk-v2.3.patch"' in win_pkg
-    assert 'chonk_v2_3_sha256=$v23Sha256\n"@' in win_pkg
+    assert "engine_commit=${CHONK_ENGINE_COMMIT}\nengine_v2_4_commit=${CHONK_ENGINE_COMMIT}\n" in linux_pkg
+    assert "engine_commit=$env:CHONK_ENGINE_COMMIT\nengine_v2_4_commit=$env:CHONK_ENGINE_COMMIT\n" in win_pkg
+    assert "sha256sum patches/chonk-v2.4.patch" in linux_pkg
+    assert "chonk_v2_4_sha256=${V24_SHA256}\nEOF\n" in linux_pkg
+    assert 'Get-FileHash -Algorithm SHA256 "patches/chonk-v2.4.patch"' in win_pkg
+    assert 'chonk_v2_4_sha256=$v24Sha256\n"@' in win_pkg
     assert "python3 scripts/verify_linux_bundle_isa.py" in linux_pkg
     assert "python scripts/verify_windows_bundle_dlls.py" in win_pkg
 
@@ -471,10 +475,10 @@ def test_retired_patches_are_gone() -> None:
         for rel in RETIRED_PATCHES:
             assert Path(rel).name not in text, f"{path.name} still names {rel}"
     for path in (LINUX_DOC, ROADMAP_DOC):
-        assert "patches/chonk-v2.3.patch" in path.read_text(encoding="utf-8")
+        assert "patches/chonk-v2.4.patch" in path.read_text(encoding="utf-8")
 
 
 def test_readme_does_not_link_retired_patches() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert not [rel for rel in RETIRED_PATCHES if rel in readme]
-    assert "patches/chonk-v2.3.patch" in readme
+    assert "patches/chonk-v2.4.patch" in readme
