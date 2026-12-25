@@ -85,6 +85,7 @@ Pair any `hy_v4_flash` GGUF with the DFly2.1 draft. The default draft is `DFly2.
 | [`Hy4.1-flash-DFly2.1-BF16.gguf`](https://huggingface.co/V3sr/Hy4.1-flash-chonk-GGUF/resolve/main/Hy4.1-flash-DFly2.1-BF16.gguf) | 1.59 GiB (1,709,316,576 B) | `885ad80a7f8160f4619f93bbe62fd5c79db6e0add89870573f439381e903f6f1` | Standalone 0.85B DFly2.1 drafter (BF16) |
 | [`mmproj-Hy4.1-flash-Q8_0.gguf`](https://huggingface.co/V3sr/Hy4.1-flash-chonk-GGUF/resolve/main/mmproj-Hy4.1-flash-Q8_0.gguf) | 748.2 MiB (784,523,520 B) | `7788773e0c147e16ff547e81254d5353602167162f1ccf6be2dec8e41d41e16a` | Vision projector (Q8_0) |
 | [`mmproj-Hy4.1-flash-BF16.gguf`](https://huggingface.co/V3sr/Hy4.1-flash-chonk-GGUF/resolve/main/mmproj-Hy4.1-flash-BF16.gguf) | 996.0 MiB (1,044,397,440 B) | `8a006ab19e895a614f9a919bc90fdcfca34ad82e8b2c368accc83ab618a06f15` | Vision projector (BF16) |
+| [Xylolabs Hy4.1-flash-GGUF](https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF/tree/main) | Varies | - | Compact 8.2 GiB trunk used in 3090/5090 speed tables; pair with V3sr `DFly2.1-Q4_K_M` |
 
 </details>
 <details><summary>NemoChonk 95B and Flash 422B</summary>
