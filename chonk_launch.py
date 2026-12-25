@@ -3090,6 +3090,11 @@ def create_launch_plan(
             "[chonk] NON-EXACT opt-in: --chonk-fast enables approximate fast MoE routing, "
             "so output can differ from exact routing. Needs a v2.4.0 engine."
         )
+        if hy_v4_flash:
+            notes.append(
+                "[chonk] Hy4.1-flash keeps --chonk-fast routing fail-closed on its unverified router "
+                "unless CHONK_FAST_ALLOW_UNVERIFIED_ROUTER=1 is also set."
+            )
     if eff_moe_cache_host_mib is not None:
         notes.append(
             f"[chonk] --moe-cache-host-mib {eff_moe_cache_host_mib}: dynamic host-RAM expert cache budget "
@@ -3379,10 +3384,7 @@ def collect_launch_warnings(
     if plan.backend == "cuda" and plan.profile.use_cmoe:
         ratio = allocated_cache_ratio
         if ratio is None and cache_mib > 0:
-            try:
-                target_bytes = Path(model).stat().st_size
-            except OSError:
-                target_bytes = 0
+            target_bytes = model_file_bytes(model) or 0
             if target_bytes > 0:
                 moe_est_mib = max(1.0, (target_bytes * 0.90) / (1024 * 1024))
                 ratio = cache_mib / moe_est_mib
@@ -3497,7 +3499,7 @@ COMMAND_HELP = """commands (optional, all flags above also work with them):
   doctor                    check Python, llama-server, GPU, driver, RAM and disk without using the GPU
   clients NAME              print settings for openwebui, cline, claude-code or openai
 
-MODEL is nemochonk, qwen4, cascade3, ornith15, glm47flash, hy41flash, or a Hugging Face owner/repo.
+MODEL is nemochonk, nemo422b, qwen4, cascade3, ornith15, glm47flash, glm54, hy41flash, or a Hugging Face owner/repo.
 Add :QUANT to pick a file, for example: run qwen4:Q6_K
 """
 HF_URL = "https://huggingface.co"
@@ -3573,6 +3575,18 @@ MODEL_PACKS: tuple[ModelPack, ...] = (
         "V3sr/Hy4.1-flash-chonk-GGUF",
         (),
         draft=HubFile("Hy4.1-flash-DFly2.1-Q4_K_M.gguf"),
+        default_quant="IQ2_M",
+    ),
+    ModelPack(
+        "glm54",
+        "V3sr/GLM-5.4-chonk-GGUF",
+        (),
+        default_quant="IQ2_XS",
+    ),
+    ModelPack(
+        "nemo422b",
+        "V3sr/NemoChonk-Flash-422B-A24B-chonk-GGUF",
+        (),
         default_quant="IQ2_M",
     ),
 )

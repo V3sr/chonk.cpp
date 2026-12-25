@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -109,9 +110,9 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
         "tests/chonk/test-draft-fit.cpp",
     }
     assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
-    # chonk code lives in new files. v2.4.1: 94 modified upstream files (83 chonk + 11 PR 35707), 177 new chonk files.
+    # chonk code lives in new files. v2.4.2: 95 modified upstream files (84 chonk + 11 PR 35707), 175 new chonk files.
     new = patch_text.count("\nnew file mode ")
-    assert (len(files) - new, new) == (94, 177), "Update the file counts in README.md and docs/BENCHMARKS.md too"
+    assert (len(files) - new, new) == (95, 175), "Update the file counts in README.md and docs/BENCHMARKS.md too"
 
 
 # --- features that must stay in the engine --------------------------------------------
@@ -316,6 +317,73 @@ def test_small_expert_count_clamp_bounds(added: str) -> None:
             assert min_k <= k_tok <= max_k
             if n_expert >= 64:
                 assert min_k == 32 and max_k == n_expert // 2
+
+
+def test_radix_eligible_boundaries_compiled_in_ci(patch_text: str, tmp_path: Path) -> None:
+    """Extract chonk_dsa::radix_eligible() from the patch and verify boundaries (compiled with g++ in CI)."""
+    match = re.search(
+        r"^diff --git a/ggml/src/ggml-cuda/chonk/chonk-prefill\.cuh b/ggml/src/ggml-cuda/chonk/chonk-prefill\.cuh\n(.*?)(?=^diff --git |\Z)",
+        patch_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert match, "Missing chonk-prefill.cuh in patch"
+    header = "\n".join(
+        line[1:]
+        for line in match.group(1).splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    )
+    bm = re.search(r"(constexpr int bitmap_cols\s*=\s*[^;]+;)", header)
+    fn = re.search(r"(inline bool radix_eligible\s*\([^)]*\)\s*\{.*?\n\})", header, flags=re.DOTALL)
+    assert bm and fn, "Could not extract bitmap_cols / radix_eligible from chonk-prefill.cuh"
+    assert "ncols <= bitmap_cols && nrows > row_threshold" in fn.group(1), (
+        f"Unexpected radix_eligible body: {fn.group(1)}"
+    )
+
+    gxx = shutil.which("g++")
+    if gxx is None:
+        if os.environ.get("CI"):
+            pytest.fail("g++ is required in CI to compile the radix_eligible() boundary test")
+        return
+
+    cpp_src = tmp_path / "test_radix_eligible_ci.cpp"
+    exe_path = tmp_path / "test_radix_eligible_ci"
+    cpp_src.write_text(
+        "#include <cassert>\n"
+        "#include <climits>\n"
+        "#include <cstdint>\n"
+        "#include <initializer_list>\n\n"
+        f"{bm.group(1)}\n\n"
+        f"{fn.group(1)}\n\n"
+        "int main() {\n"
+        "    for (int threshold : {1, 2}) {\n"
+        "        for (int64_t ncols : {int64_t(2047), int64_t(2048), int64_t(65535), int64_t(65536),\n"
+        "                              int64_t(65537), int64_t(66560), int64_t(81920), int64_t(131072),\n"
+        "                              int64_t(131073), int64_t(140000)}) {\n"
+        "            for (int64_t nrows : {int64_t(0), int64_t(1), int64_t(2), int64_t(3),\n"
+        "                                  int64_t(4), int64_t(16), int64_t(17), int64_t(512)}) {\n"
+        "                for (int64_t k : {int64_t(0), int64_t(1), int64_t(32), int64_t(33),\n"
+        "                                  int64_t(2048), int64_t(2049)}) {\n"
+        "                    const bool expect = ncols >= 2048 && ncols <= 65536 &&\n"
+        "                                        nrows > threshold && k > 0 && k <= 2048;\n"
+        "                    assert(radix_eligible(ncols, nrows, k, threshold) == expect);\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        assert(!radix_eligible(65536, int64_t(INT32_MAX) + 1, 2048, threshold));\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    comp = subprocess.run(
+        [gxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", str(cpp_src), "-o", str(exe_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert comp.returncode == 0, f"g++ compile failed: {comp.stderr}"
+    run = subprocess.run([str(exe_path)], capture_output=True, text=True, check=False)
+    assert run.returncode == 0, f"radix_eligible boundary test failed: {run.stderr}"
 
 
 # --- live apply on the pinned base ----------------------------------------------------

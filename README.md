@@ -11,7 +11,7 @@ Install [v2.4.1](https://github.com/V3sr/chonk.cpp/releases/tag/v2.4.1) with 64-
 **Windows PowerShell**
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.4.1/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
-powershell -NoProfile -File install.ps1 -Version v2.4.1
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version v2.4.1
 ```
 **Linux Bash**
 ```bash
@@ -176,7 +176,7 @@ llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --ple Qwen4-35B-A3B-
 - **Routing.** Fixed biased-router scoring in `--chonk-fast`. [Verification and limits](#quality--fidelity).
 - **CUDA.** Fixed `--no-mmproj-offload` cache sizing by device. Radix top-k now supports 131,072 tokens ([#7](https://github.com/V3sr/chonk.cpp/issues/7)).
 - **Loader.** V3sr BF16p accepts BF16 `engram_lookup_norm` and bare `exp_probs_b`.
-- **Launcher.** Added 24 GB 4-bit drafter guards and Windows `mmap` + HostTier checks. Optional startup seeding and adaptive drafting use `CHONK_STARTUP_SEED=1` and `CHONK_DFLY21_EWMA_ADAPT=1`.
+- **Launcher.** Added 24 GB 4-bit drafter guards and Windows `mmap` + HostTier checks. Optional adaptive drafting uses `CHONK_DFLY21_EWMA_ADAPT=1`. `CHONK_STARTUP_SEED=1` is off by default; without a `CHONK_STARTUP_SEED_FILE` trace it targets short cold starts and can slow the first long prompt.
 - **Hy4.1-flash (220B).** Lazy-mapped 33.2 GiB Engram shard, 0.85B DFly2.1 draft (`--spec-type draft-dfly21`) and optional CUDA fusion (`CHONK_HY4_FUSED_OPS=1`) adapted from MIT-licensed `valinor-llm`.
 - **Beyond RAM.** `--moe-cache-host-mib` dynamically caches experts in RAM for models like GLM-5.4 (754B). `HostCopyPlan` partially pins `CUDA_Host` memory ([PR #15](https://github.com/V3sr/chonk.cpp/pull/15) by `@carteakey`).
 - **Engine.** Fixed negative expert IDs writing out of bounds in `mmvq.cu` ([#9](https://github.com/V3sr/chonk.cpp/issues/9)). Aligned DFlash-2 with upstream `#35740` and `#35503`. `chonk_launch.py` supports Hy4.1-flash, `--chonk-fast` and `--moe-cache-host-mib`.
@@ -346,7 +346,7 @@ Quant-vs-BF16 KLD for Hy4.1-flash IQ2_M-Q6p is not measured yet.
 <details><summary>Implementation, source builds and receipts</summary>
 
 - **Source.** [C++ and CUDA](csrc/) cover the expert cache, graph selector, GDP3 snapshots and greedy decode. Run the [host self-test](csrc/chonk_selftest.cpp) with a C++17 compiler, without weights or a GPU.
-- **Patch.** Apply [patches/chonk-v2.4.patch](patches/chonk-v2.4.patch) to `llama.cpp` `80ca635e13fe0baadbb82861e5937b0400ce7ba2` to reproduce `5234e8a3778cffc64ef9724629a20f35d79430bd`.
+- **Patch.** Apply [patches/chonk-v2.4.patch](patches/chonk-v2.4.patch) to `llama.cpp` `80ca635e13fe0baadbb82861e5937b0400ce7ba2` to reproduce `5385768b1498e325167026d9a91bfeb3db36595c`.
 - **Upstream.** The patch includes [sparse attention](https://github.com/ggml-org/llama.cpp/pull/35176), [GLM-5.4](https://github.com/ggml-org/llama.cpp/pull/35707) and DFlash-2 block controls (`--[no-]spec-draft-full-block`).
 - **Linux build.** Run `bash scripts/build_linux_cuda.sh --v2.4 --portable` in the tagged checkout. See [benchmarks and Windows checks](docs/BENCHMARKS.md) and [archived receipts](docs/receipts/).
 
