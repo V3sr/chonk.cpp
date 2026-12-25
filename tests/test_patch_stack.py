@@ -386,6 +386,71 @@ def test_radix_eligible_boundaries_compiled_in_ci(patch_text: str, tmp_path: Pat
     assert run.returncode == 0, f"radix_eligible boundary test failed: {run.stderr}"
 
 
+def test_tune_hint_and_mmproj_host_budget_in_ci(patch_text: str, tmp_path: Path) -> None:
+    """Verify common.cpp tune_hint and mmproj_reserve.host accounting directly from the patch."""
+    match = re.search(
+        r"^diff --git a/common/common\.cpp b/common/common\.cpp\n(.*?)(?=^diff --git |\Z)",
+        patch_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert match, "Missing common/common.cpp in patch"
+    added_common = "\n".join(
+        line[1:]
+        for line in match.group(1).splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    )
+    hint_m = re.search(r"tune_hint\s*=\s*([^;]+);", added_common)
+    assert hint_m, "Missing tune_hint assignment in common/common.cpp"
+    hint_expr = hint_m.group(1).strip()
+    assert "!pinned" in hint_expr, f"tune_hint must suppress pinned CUDA experts: {hint_expr}"
+    assert "params.mmproj_reserve.host" in added_common
+    assert "host.compute + params.mmproj_reserve.host" in added_common
+    assert "m.mem.back().compute + params.mmproj_reserve.host" in added_common
+
+    gxx = shutil.which("g++")
+    if gxx is None:
+        if os.environ.get("CI"):
+            pytest.fail("g++ is required in CI to compile the tune_hint / mmproj host-budget check")
+        return
+
+    cpp_src = tmp_path / "test_tune_hint_ci.cpp"
+    exe_path = tmp_path / "test_tune_hint_ci"
+    cpp_src.write_text(
+        "#include <cassert>\n"
+        "#include <cstdint>\n\n"
+        "static bool eval_tune_hint(bool igpu, bool pinned, double cached, int64_t ram_avail, int64_t ram_need) {\n"
+        f"    return {hint_expr};\n"
+        "}\n\n"
+        "static int64_t eval_ram_need(int64_t host_model, int64_t ctx, int64_t compute, int64_t mmproj_host) {\n"
+        "    return host_model + ctx + compute + mmproj_host;\n"
+        "}\n\n"
+        "int main() {\n"
+        "    // Pinned CUDA host experts must NEVER print the --moe-cache-cpu-share hint.\n"
+        "    assert(!eval_tune_hint(false, true, 0.20, 96000, 60000));\n"
+        "    // Integrated GPU must never print the hint.\n"
+        "    assert(!eval_tune_hint(true, false, 0.20, 96000, 60000));\n"
+        "    // Unpinned discrete GPU with <50% cache and sufficient RAM prints the hint.\n"
+        "    assert(eval_tune_hint(false, false, 0.35, 96000, 60000));\n"
+        "    // Unpinned discrete GPU where mmproj_host pushes ram_need over ram_avail suppresses the hint.\n"
+        "    const int64_t need = eval_ram_need(58000, 1000, 500, 2000);\n"
+        "    assert(need == 61500);\n"
+        "    assert(!eval_tune_hint(false, false, 0.35, 60000, need));\n"
+        "    assert(!eval_tune_hint(false, false, 0.50, 96000, 60000));\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    comp = subprocess.run(
+        [gxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", str(cpp_src), "-o", str(exe_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert comp.returncode == 0, f"g++ compile failed: {comp.stderr}"
+    run = subprocess.run([str(exe_path)], capture_output=True, text=True, check=False)
+    assert run.returncode == 0, f"tune_hint / mmproj host-budget test failed: {run.stderr}"
+
+
 # --- live apply on the pinned base ----------------------------------------------------
 
 
@@ -444,9 +509,10 @@ def test_patch_applies_and_reverses_cleanly_on_pinned_base(tmp_path: Path) -> No
 def test_ci_preflight_provides_the_pinned_repo() -> None:
     workflow = ROOT / ".github" / "workflows" / "ci-preflight.yml"
     data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    assert data["env"]["LLAMA_CPP_BASE_SHA"] == PINNED_BASE_COMMIT
     steps = data["jobs"]["preflight"]["steps"]
     fetch = next(s for s in steps if s.get("name") == "Fetch pinned llama.cpp base for patch apply tests")
-    assert PINNED_BASE_COMMIT in fetch["run"]
+    assert ("${LLAMA_CPP_BASE_SHA}" in fetch["run"]) or (PINNED_BASE_COMMIT in fetch["run"])
     test_step = next(s for s in steps if s.get("name") == "Run CPU-only test suite")
     assert test_step["env"]["CHONK_LLAMA_SRC"] == "${{ github.workspace }}/llama_src"
 

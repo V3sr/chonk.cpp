@@ -14,6 +14,9 @@ on:
 permissions:
   contents: read
 
+env:
+  LLAMA_CPP_BASE_SHA: "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
+
 jobs:
   preflight:
     name: Preflight Tests (Linux)
@@ -40,7 +43,7 @@ jobs:
           set -euo pipefail
           git init llama_src
           git -C llama_src remote add origin https://github.com/ggml-org/llama.cpp.git
-          git -C llama_src fetch --depth 1 origin 80ca635e13fe0baadbb82861e5937b0400ce7ba2
+          git -C llama_src fetch --depth 1 origin "${LLAMA_CPP_BASE_SHA}"
           git -C llama_src checkout --detach FETCH_HEAD
 
       - name: Run CPU-only test suite
@@ -53,3 +56,154 @@ jobs:
           git show-ref --verify --quiet refs/heads/main || git branch main origin/main
           python -m pip install --quiet pytest pyyaml pillow
           python -m pytest tests/ -v
+
+  engine-ctest:
+    name: Engine C++ Unit Tests (Linux CPU)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout chonk.cpp
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build ccache cmake
+
+      - name: Cache ccache (CPU ctest)
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-cpu-ctest-${{ env.LLAMA_CPP_BASE_SHA }}-${{ hashFiles('patches/chonk-v2.4.patch') }}
+          restore-keys: |
+            ccache-cpu-ctest-${{ env.LLAMA_CPP_BASE_SHA }}-
+
+      - name: Fetch pinned llama.cpp base and apply chonk patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init llama_src
+          git -C llama_src remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama_src fetch --depth 1 origin "${LLAMA_CPP_BASE_SHA}"
+          git -C llama_src checkout --detach FETCH_HEAD
+          git -C llama_src apply --whitespace=error --check "${GITHUB_WORKSPACE}/patches/chonk-v2.4.patch"
+          git -C llama_src apply --whitespace=error "${GITHUB_WORKSPACE}/patches/chonk-v2.4.patch"
+
+      - name: Configure, build, and run chonk C++ unit tests
+        shell: bash
+        env:
+          CUDA_VISIBLE_DEVICES: "-1"
+        run: |
+          set -euo pipefail
+          cmake -S llama_src -B llama_build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DGGML_CUDA=OFF \
+            -DGGML_VULKAN=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DLLAMA_BUILD_TESTS=ON \
+            -DLLAMA_BUILD_COMMON=ON \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_TOOLS=OFF \
+            -DLLAMA_BUILD_SERVER=OFF
+          cmake --build llama_build -j "$(nproc)" --target \
+            test-chonk-prefill \
+            test-chonk-startup-seed \
+            test-chonk-psr \
+            test-chonk-host-tier \
+            test-chonk-loop-carry \
+            test-chonk-issue7-fixes \
+            test-chonk-ostinato \
+            test-chonk-draft-policy-fp \
+            test-chonk-seams \
+            test-chonk-hy4-ops \
+            test-chonk-suffix-anchor
+          ctest --test-dir llama_build --output-on-failure \
+            -R "^test-chonk-(prefill|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|hy4-ops|suffix-anchor)$"
+          ccache -s
+
+  windows-installer-ps51:
+    name: Windows Installer PS5.1 & OEM Shim
+    runs-on: windows-latest
+    steps:
+      - name: Checkout chonk.cpp
+        uses: actions/checkout@v4
+
+      - name: Verify README Windows install command under Restricted policy and non-ASCII OEM shim
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # 1. Verify README.md documents -ExecutionPolicy Bypass for PowerShell 5.1
+          $readme = Get-Content -LiteralPath "README.md" -Raw -Encoding UTF8
+          if ($readme -notmatch "powershell\s+-NoProfile\s+-ExecutionPolicy\s+Bypass\s+-File\s+install\.ps1\s+-Version\s+v[0-9]+\.[0-9]+\.[0-9]+") {
+            throw "README.md is missing the exact Windows PowerShell -ExecutionPolicy Bypass install command"
+          }
+
+          # 2. Prove Restricted execution policy blocks bare -File and that -ExecutionPolicy Bypass succeeds
+          $blocked = & powershell.exe -NoProfile -Command "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Restricted -Force; & '.\scripts\install.ps1' -DryRun" 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            throw "Expected Restricted execution policy to block bare scripts\install.ps1 execution"
+          }
+          Write-Host "Confirmed Restricted policy blocks bare script execution (exit=$LASTEXITCODE)."
+
+          $bypassOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\install.ps1" -DryRun -Version "v2.4.2" 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Bypass DryRun failed (exit=$LASTEXITCODE): $bypassOut"
+          }
+          $bypassText = ($bypassOut | Out-String)
+          if ($bypassText -notmatch "windows-x64-" -or $bypassText -notmatch "SHA256SUMS\.txt") {
+            throw "Unexpected Bypass DryRun output: $bypassText"
+          }
+
+          # 3. Verify relative non-ASCII -InstallDir resolves to a rooted full path
+          $umlaut = [char]0x00FC
+          $relDir = ".\chonk_rel_J${umlaut}rgen"
+          $relOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\install.ps1" -DryRun -InstallDir $relDir -Version "v2.4.2" 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Relative non-ASCII DryRun failed (exit=$LASTEXITCODE): $relOut"
+          }
+          $relText = ($relOut | Out-String)
+          $expectedFull = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path "chonk_rel_J${umlaut}rgen"))
+          if (-not $relText.Contains("install_dir=$expectedFull")) {
+            throw "Expected install_dir=$expectedFull in DryRun output, got: $relText"
+          }
+          Write-Host "Confirmed relative non-ASCII InstallDir resolved to: $expectedFull"
+
+          # 4. Verify OEM-encoded chonk.cmd executes cleanly under cmd.exe from a non-ASCII path (J<u-umlaut>rgen)
+          $installScript = Get-Content -LiteralPath "scripts\install.ps1" -Raw -Encoding UTF8
+          if ($installScript -notmatch 'chonk\.cmd"\s+-Value\s+\$cmdShim\s+-Encoding\s+OEM') {
+            throw "scripts/install.ps1 must write bin\chonk.cmd with -Encoding OEM"
+          }
+          $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("chonk_oem_J${umlaut}rgen_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
+          $binDir = Join-Path $tmpRoot "bin"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          try {
+            $pyExe = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+            $stubPy = Join-Path $tmpRoot "chonk_launch.py"
+            Set-Content -LiteralPath $stubPy -Value "import sys; print('OK:' + ' '.join(sys.argv[1:]))" -Encoding ASCII
+            $cmdShim = @"
+          @echo off
+          setlocal
+          set "CHONK_HOME=%~dp0.."
+          "$pyExe" -B "%CHONK_HOME%\chonk_launch.py" --bin-dir "%CHONK_HOME%\bin" --backend cuda --os windows %*
+          exit /b %ERRORLEVEL%
+          "@
+            $shimPath = Join-Path $binDir "chonk.cmd"
+            Set-Content -LiteralPath $shimPath -Value $cmdShim -Encoding OEM
+            $cmdOut = & cmd.exe /c "`"$shimPath`" --dry-run" 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              throw "OEM chonk.cmd failed under cmd.exe (exit=$LASTEXITCODE): $cmdOut"
+            }
+            $cmdText = ($cmdOut | Out-String).Trim()
+            if (-not $cmdText.Contains("OK:") -or -not $cmdText.Contains("chonk_oem_J${umlaut}rgen")) {
+              throw "OEM chonk.cmd path mangled under cmd.exe: $cmdText"
+            }
+            Write-Host "Confirmed OEM chonk.cmd non-ASCII execution: $cmdText"
+          } finally {
+            if (Test-Path -LiteralPath $tmpRoot) {
+              Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
