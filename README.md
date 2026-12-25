@@ -89,7 +89,7 @@ Pair any `hy_v4_flash` GGUF with the DFly2.1 draft. The default draft is `DFly2.
 </details>
 <details><summary>NemoChonk 95B and Flash 422B</summary>
 
-`chonk run nemochonk` pairs the 95B `Q8_0-MXFP4` model with the MTP draft. For NemoChonk-Flash-422B, supply your own `nemochonk` GGUF.
+`chonk run nemochonk` pairs the 95B `Q8_0-MXFP4` model with the MTP draft. For NemoChonk-Flash-422B, browse [V3sr/NemoChonk-Flash-422B-A24B-chonk-GGUF](https://huggingface.co/V3sr/NemoChonk-Flash-422B-A24B-chonk-GGUF) (`IQ2_M`, `IQ3_XS`, `MXFP4`, `Q4_K_M`, `mtp-MXFP4`, `mmproj`).
 Budget about 64 GB of system RAM for Q8_0 or Q6_K and 48 GB for Compact H128-IQ3_S.
 
 | File | Size | SHA-256 | Notes / Mean KLD |
