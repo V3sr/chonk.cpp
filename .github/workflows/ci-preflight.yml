@@ -46,6 +46,62 @@ jobs:
           git -C llama_src fetch --depth 1 origin "${LLAMA_CPP_BASE_SHA}"
           git -C llama_src checkout --detach FETCH_HEAD
 
+      - name: Reject banned excuse/suppression comments in chonk PR diff
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+          banned = re.compile(r'(?:\b(?:TODO|FIXME|HACK|NOLINT)\b|pragma\s+warning\s*\(\s*disable|#\s*noqa\b|#\s*type:\s*ignore\b|\bworkaround\b)', re.I)
+          comment_sig = re.compile(r'(?://|/\*|#)')
+          hits = []
+          diff = subprocess.check_output(
+              ['git', 'diff', '-U0', 'origin/main...HEAD', '--', 'chonk_launch.py', 'scripts/', 'csrc/'],
+              text=True, errors='replace',
+          )
+          cur_file = ''
+          for line in diff.splitlines():
+              if line.startswith('+++ b/'):
+                  cur_file = line[6:]
+              elif line.startswith('+') and not line.startswith('+++'):
+                  body = line[1:]
+                  if comment_sig.search(body) and banned.search(body):
+                      hits.append(f'{cur_file}: {body.strip()}')
+          patch_lines = pathlib.Path('patches/chonk-v2.4.patch').read_text(encoding='utf-8', errors='replace').splitlines()
+          owner = [''] * len(patch_lines)
+          cur = ''
+          for i, pl in enumerate(patch_lines):
+              if pl.startswith('diff --git '):
+                  m = re.search(r' b/(\S+)$', pl)
+                  cur = m.group(1) if m else ''
+              owner[i] = cur
+          pdiff = subprocess.check_output(
+              ['git', 'diff', '-U0', 'origin/main...HEAD', '--', 'patches/chonk-v2.4.patch'],
+              text=True, errors='replace',
+          )
+          lineno = 0
+          for line in pdiff.splitlines():
+              m = re.match(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@', line)
+              if m:
+                  lineno = int(m.group(1))
+                  continue
+              if line.startswith('+') and not line.startswith('+++'):
+                  idx = lineno - 1
+                  lineno += 1
+                  if 0 <= idx < len(owner) and owner[idx].startswith(('src/chonk/', 'tests/chonk/')):
+                      pl = line[1:]
+                      if pl.startswith('+') and not pl.startswith('+++'):
+                          body = pl[1:]
+                          if comment_sig.search(body) and banned.search(body):
+                              hits.append(f'{owner[idx]}: {body.strip()}')
+          if hits:
+              print('Banned excuse/suppression comment(s) found in chonk PR diff:', file=sys.stderr)
+              for h in hits[:20]:
+                  print('  ' + h, file=sys.stderr)
+              sys.exit(1)
+          print('chonk PR excuse-comment gate: PASS')
+          PY
+
       - name: Run CPU-only test suite
         shell: bash
         env:
@@ -118,6 +174,12 @@ jobs:
             test-chonk-ostinato \
             test-chonk-draft-policy-fp \
             test-chonk-seams \
+            test-chonk-seams-2a \
+            test-chonk-seams-2b \
+            test-chonk-seams-2c \
+            test-chonk-deepseek41-2d \
+            test-chonk-glm54-3a \
+            test-chonk-moe-cache-ops \
             test-chonk-hy4-ops \
             test-chonk-suffix-anchor \
             test-chonk-glm-loop-2e \
@@ -139,7 +201,7 @@ jobs:
             test-chonk-decode-turbo \
             test-chonk-backend-ops
           ctest --test-dir llama_build --output-on-failure \
-            -R "^test-chonk-(prefill|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|hy4-ops|suffix-anchor|glm-loop-2e|apro-moe|loop-exit|bevy-wave|rivet-selfspec|aeons-budget|coprune|lane2|wave-c2|dfly21|dflash2-nemo|hy41|ese-compact|partial-pin|mxcode2b|args|decode-turbo)$"
+            -R "^test-chonk-(prefill|prefill-q8-int8|prefill-q8-mx|prefill-pp32k-threshold|prefill-pp32k-global|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|seams-2a|seams-2b|seams-2c|deepseek41-2d|glm54-3a|moe-cache-ops|hy4-ops|suffix-anchor|glm-loop-2e|apro-moe|loop-exit|bevy-wave|rivet-selfspec|aeons-budget|coprune|lane2|wave-c2|dfly21|dflash2-nemo|hy41|ese-compact|partial-pin|mxcode2b|args|decode-turbo)$"
           ccache -s
 
   windows-installer-ps51:

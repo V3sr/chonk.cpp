@@ -347,7 +347,7 @@ Quant-vs-BF16 KLD for Hy4.1-flash IQ2_M-Q6p is not measured yet.
 <details><summary>Implementation, source builds and receipts</summary>
 
 - **Source.** [C++ and CUDA](csrc/) cover the expert cache, graph selector, GDP3 snapshots and greedy decode. Run the [host self-test](csrc/chonk_selftest.cpp) with a C++17 compiler, without weights or a GPU.
-- **Patch.** Apply [patches/chonk-v2.4.patch](patches/chonk-v2.4.patch) to `llama.cpp` `5090ef2882aa8c665218b633b840ef48afd186c0` to reproduce `af1aa1da3de05d667a4c29fd0b09736e5e5e95c1`.
+- **Patch.** Apply [patches/chonk-v2.4.patch](patches/chonk-v2.4.patch) to `llama.cpp` `5090ef2882aa8c665218b633b840ef48afd186c0` to reproduce `ef86f4dce6b954f8f166d6232d35ef0aa0238da5`.
 - **Upstream.** The patch includes [sparse attention](https://github.com/ggml-org/llama.cpp/pull/35176), [GLM-5.4](https://github.com/ggml-org/llama.cpp/pull/35707) and DFlash-2 block controls (`--[no-]spec-draft-full-block`).
 - **Linux build.** Run `bash scripts/build_linux_cuda.sh --v2.4 --portable` in the tagged checkout. See [benchmarks and Windows checks](docs/BENCHMARKS.md) and [archived receipts](docs/receipts/).
 

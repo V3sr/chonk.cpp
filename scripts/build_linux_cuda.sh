@@ -22,7 +22,7 @@ LLAMA_CPP_REPO="${LLAMA_CPP_REPO:-https://github.com/ggml-org/llama.cpp.git}"
 LLAMA_CPP_BASE_SHA="${LLAMA_CPP_BASE_SHA:-5090ef2882aa8c665218b633b840ef48afd186c0}"
 # Engine commit that patches/chonk-v2.4.patch was exported from.
 # Keep in sync with release-binaries.yml.
-CHONK_ENGINE_COMMIT="${CHONK_ENGINE_COMMIT:-af1aa1da3de05d667a4c29fd0b09736e5e5e95c1}"
+CHONK_ENGINE_COMMIT="${CHONK_ENGINE_COMMIT:-ef86f4dce6b954f8f166d6232d35ef0aa0238da5}"
 CHONK_PATCH="${ROOT_DIR}/patches/chonk-v2.4.patch"
 
 SRC_DIR="${ROOT_DIR}/llama_src"

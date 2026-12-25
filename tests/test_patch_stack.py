@@ -299,6 +299,12 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "CHONK_RIVET_SELFSPEC",
         "struct RivetResidentMask",
     ),
+    "pr1-hosttier-hardening": (
+        "will_spill_nvme",
+        "kWindowsFreeRamFloor",
+        "effective_host_tier_mib",
+        "decode_nvme_bytes",
+    ),
 }
 
 
