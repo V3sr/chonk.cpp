@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  LLAMA_CPP_BASE_SHA: "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
+  LLAMA_CPP_BASE_SHA: "5090ef2882aa8c665218b633b840ef48afd186c0"
 
 jobs:
   preflight:
@@ -119,9 +119,11 @@ jobs:
             test-chonk-draft-policy-fp \
             test-chonk-seams \
             test-chonk-hy4-ops \
-            test-chonk-suffix-anchor
+            test-chonk-suffix-anchor \
+            test-chonk-glm-loop-2e \
+            test-chonk-backend-ops
           ctest --test-dir llama_build --output-on-failure \
-            -R "^test-chonk-(prefill|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|hy4-ops|suffix-anchor)$"
+            -R "^test-chonk-(prefill|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|hy4-ops|suffix-anchor|glm-loop-2e)$"
           ccache -s
 
   windows-installer-ps51:

@@ -95,7 +95,7 @@ def test_release_workflow_yaml_and_schema() -> None:
     assert set(dispatch_inputs) == {"release_tag", "draft_release", "cuda_fa_quants"}
 
     env = data["env"]
-    assert env["LLAMA_CPP_BASE_SHA"] == "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
+    assert env["LLAMA_CPP_BASE_SHA"] == "5090ef2882aa8c665218b633b840ef48afd186c0"
     assert env["CUDA_ARCHS"] == "75;80;86;89;120a-real"
     assert env["CUDA_VERSION"].startswith("12.8")
 
@@ -374,7 +374,7 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
     assert "\u2014" not in doc, "Em dash found in V2_RELEASE_ROADMAP.md"
     assert "\u2013" not in doc, "En dash found in V2_RELEASE_ROADMAP.md"
     assert " -- " not in doc.replace("chonk --model", ""), "Prose double dash found in V2_RELEASE_ROADMAP.md"
-    assert "80ca635e13fe0baadbb82861e5937b0400ce7ba2" in doc
+    assert "5090ef2882aa8c665218b633b840ef48afd186c0" in doc
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "\u2014" not in readme, "Em dash found in README.md"
@@ -383,8 +383,8 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
     assert not re.search(r"slot\s*#", readme, flags=re.IGNORECASE), "Internal 'Slot #' reference found in README.md"
     assert "09d3048" not in readme, "Stale 09d3048 reference found in README.md"
     assert "865.6" not in readme, "Stale 865.6 reference found in README.md"
-    assert "80ca635e13fe0baadbb82861e5937b0400ce7ba2" in readme
-    assert "5385768b1498e325167026d9a91bfeb3db36595c" in readme
+    assert "5090ef2882aa8c665218b633b840ef48afd186c0" in readme
+    assert "0369876460bea7065695b7e0fd118e95ae78564f" in readme
     assert "2f2ac13" in readme
     assert "scripts/install.sh" in readme
     assert "scripts/install.ps1" in readme
@@ -444,7 +444,7 @@ def test_release_workflow_engine_p0_p1_gates() -> None:
 
     raw = WORKFLOW_PATH.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
-    assert data["env"]["CHONK_ENGINE_COMMIT"] == "5385768b1498e325167026d9a91bfeb3db36595c"
+    assert data["env"]["CHONK_ENGINE_COMMIT"] == "0369876460bea7065695b7e0fd118e95ae78564f"
     for legacy in ("use_v2_0", "apply_v2", "v1.1"):
         assert legacy not in raw, f"Legacy build mode left in the release workflow: {legacy}"
 
