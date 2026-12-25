@@ -100,9 +100,23 @@ GLM_LOOP_SMALL_VRAM_GIB = 24
 GLM_LOOP_SMALL_VRAM_UBATCH = 512
 GLM_LOOP_SMALL_VRAM_CTX = 4096
 
+# Hy4.1-flash (hy_v4_flash) stores its 63.5B Engram n-gram hash table (per_layer_token_embd.weight) in shard 2.
+# The engine keeps it lazy CPU_Mapped (0 B pinned RAM, 0 B VRAM), so host RAM sizing excludes it.
+HY_V4_FLASH_ENGRAM_BYTES = int(33.19 * 1024 ** 3)
+HY_V4_FLASH_PIN_RESERVE_BYTES = 4 * 1024 ** 3
+
+# DFly2.1 (hy_v4_flash_dfly) 0.85B speculative drafter defaults and VRAM headroom.
+DFLY21_DEFAULT_SPEC_DEPTH = 5
+DFLY21_MAX_SPEC_DEPTH = 7
+DFLY21_VRAM_HEADROOM_MIB = 1229  # ~1.2 GiB for Q8_0 / BF16 weights, KV and draft buffers
+DFLY21_Q4_VRAM_HEADROOM_MIB = 896  # ~0.88 GiB for Q4_K_M (~501 MiB) weights, KV and draft buffers
+DFLY21_Q4_MIN_FILE_BYTES = 256 * 1024 * 1024
+DFLY21_Q4_MAX_FILE_BYTES = 640 * 1024 * 1024
+
 # Values for --spec-type, as the engine names them (common/speculative.cpp).
 SPEC_TYPES: tuple[str, ...] = (
-    "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dspark", "draft-dflash2", "draft-lilicorr",
+    "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dspark", "draft-dflash2", "draft-dfly21",
+    "draft-lilicorr",
     "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache",
 )
 NEMOCHONK_WIDE_SPEC = "ngram-mod,draft-mtp"
@@ -698,6 +712,8 @@ _GGUF_ARCH_TO_FAMILY: dict[str, str] = {
     "kimi-k3": "generic",
     "kimi-k31": "generic",
     "step35": "generic",
+    "hy_v4_flash": "generic",
+    "hy-v4-flash": "generic",
 }
 
 
@@ -804,6 +820,8 @@ def read_gguf_architecture(model_path: str | Path) -> str | None:
 
 # The tensors that -cmoe keeps on the host (llm_ffn_exps_cpu_override in llama.cpp).
 _EXPERT_TENSOR_RE = re.compile(r"\.ffn_(up|down|gate|gate_up)_(ch|)exps")
+# Host lookup tables. llama.cpp keeps input embeddings in RAM even with -ngl all.
+_HOST_TABLE_RE = re.compile(r"^per_layer_token_embd\.")
 
 
 _GGUF_SCALAR_FORMATS = {
@@ -914,6 +932,48 @@ def read_gguf_expert_bytes(model_path: str | Path) -> int | None:
     return sum(size for part in layouts for name, size in part.tensors if _EXPERT_TENSOR_RE.search(name)) or None
 
 
+def read_gguf_host_table_bytes(model_path: str | Path) -> int | None:
+    """Sum the file bytes of lazy host lookup tables (per_layer_token_embd.*), or None if headers are unreadable."""
+    layouts = [read_gguf_layout(p) for p in split_paths(model_path)]
+    if None in layouts or not any(part.tensors for part in layouts):
+        return None
+    return sum(size for part in layouts for name, size in part.tensors if _HOST_TABLE_RE.match(name))
+
+
+def hy_v4_flash_pinned_bytes(model_path: str | Path) -> int | None:
+    """Host RAM bytes pinned for Hy4.1-flash (excluding the lazy CPU_Mapped Engram shard).
+
+    Prefers exact MoE expert tensor bytes from the GGUF headers (which excludes both the
+    33.19 GiB lazy per_layer_token_embd.weight shard and VRAM-resident dense weights).
+    Falls back to subtracting per_layer_token_embd.*, shard 2, or the constant 33.19 GiB
+    Engram table size from total file bytes when headers have no tensor table.
+    """
+    experts = read_gguf_expert_bytes(model_path)
+    if experts is not None:
+        return experts
+    total = model_file_bytes(model_path)
+    if total is None:
+        return None
+    host_table = read_gguf_host_table_bytes(model_path)
+    if host_table is not None:
+        return max(0, total - host_table)
+    shards = split_paths(model_path)
+    if len(shards) >= 2 and shards[1].is_file():
+        shard2_size = shards[1].stat().st_size
+        if shard2_size >= GIB and shard2_size < total:
+            return total - shard2_size
+    if total > HY_V4_FLASH_ENGRAM_BYTES:
+        first_size: int | None = None
+        try:
+            first_size = shards[0].stat().st_size
+        except OSError:
+            pass
+        shard2_absent_on_disk = len(shards) >= 2 and not shards[1].is_file() and first_size == total
+        if not shard2_absent_on_disk:
+            return total - HY_V4_FLASH_ENGRAM_BYTES
+    return total
+
+
 def detect_model_family(model_path: str | Path, override: str = "auto") -> str:
     norm = override.strip().lower()
     if norm != "auto":
@@ -977,6 +1037,7 @@ MODEL_VARIANTS: tuple[ModelVariant, ...] = (
     ModelVariant("qwen3-30b-a3b", "qwen4-moe", ("qwen3moe",), r"qwen-?3-.*30b-a3b", "silu", compact=True, has_mtp=False),
     ModelVariant("gemma-4-26b-a4b", "generic", ("gemma4",), r"gemma-?4.*26b", "gelu", compact=True),
     ModelVariant("deepseek-v4.1-flash", "deepseek-moe", _DEEPSEEK_ARCHS, r"deepseek-?v?4[.-]?1.*flash", "silu", large=True),
+    ModelVariant("hy4.1-flash", "generic", ("hy_v4_flash",), r"(?<![a-z])hy-?(?:v4|4[.-]?1)(?!\d|-?bit).*flash", "silu", large=True),
     ModelVariant("glm-5.4", "glm-loop", ("glm_loop",), _GLM_LOOP_NAME, "silu", large=True),
     # (?!\d|-?bit) keeps a quant such as "Step-3-5bit" from reading as version 3.5.
     ModelVariant("glm-5.3-flash", "generic", ("glm5_next",), r"glm-?5[.-]?3(?!\d|-?bit).*flash|glm-?5-?next", "silu", large=True),
@@ -989,9 +1050,9 @@ MODEL_VARIANTS: tuple[ModelVariant, ...] = (
 )
 _VARIANTS_BY_NAME = {v.name: v for v in MODEL_VARIANTS}
 # The model that a header with this architecture means when no other variant matches its name.
-_ARCH_DEFAULT_VARIANT = {"nemochonk": "nemochonk-95b", "glm_loop": "glm-5.4"}
+_ARCH_DEFAULT_VARIANT = {"nemochonk": "nemochonk-95b", "glm_loop": "glm-5.4", "hy_v4_flash": "hy4.1-flash"}
 # Architectures with one model each, which is large. Their header is enough, whatever the file is called.
-_LARGE_MOE_ARCHS = ("glm-loop", "deepseek41", "minimax-m3", "kimi-k31", "step35")
+_LARGE_MOE_ARCHS = ("glm-loop", "deepseek41", "hy_v4_flash", "minimax-m3", "kimi-k31", "step35")
 
 # Activation for models that are no known variant. "generic" stays unknown.
 _FAMILY_ACTIVATION = {"nemochonk": "relu2", "qwen4-moe": "silu", "deepseek-moe": "silu", "glm-loop": "silu", "mixtral": "silu"}
@@ -1018,6 +1079,21 @@ _CAPABILITIES: dict[str, FamilyCapabilities] = {row.name: row for row in (
 def is_large_nvme_moe(family: str, variant: ModelVariant | None = None, gguf_arch: str | None = None) -> bool:
     """Whether the model is so large that it can stay on the disk: mapped with -lm auto, and read with direct I/O in decode."""
     return family == "glm-loop" or (variant is not None and variant.large) or gguf_arch in _LARGE_MOE_ARCHS
+
+
+def _is_hy_v4_flash(variant: ModelVariant | None, gguf_arch: str | None) -> bool:
+    return (
+        (variant is not None and variant.name == "hy4.1-flash")
+        or (gguf_arch is not None and gguf_arch.replace("-", "_") == "hy_v4_flash")
+    )
+
+
+def _is_hy_v4_flash_model(model: Path) -> bool:
+    ident = read_gguf_identity(model)
+    if ident.architecture is not None:
+        return ident.architecture.replace("-", "_") == "hy_v4_flash"
+    variant = detect_model_variant(model, "auto", ident)
+    return variant is not None and variant.name == "hy4.1-flash"
 
 
 def model_capabilities(family: str, variant: ModelVariant | None = None) -> FamilyCapabilities:
@@ -1099,9 +1175,56 @@ def detect_ffn_activation(family: str, variant: ModelVariant | None, identity: G
     return _FAMILY_ACTIVATION.get(family, "unknown")
 
 
+_DFLY21_NAME_RE = re.compile(r"dfly-?2(?:[.-]?1)?(?!\d)")
+_DFLY21_Q4_RE = re.compile(
+    r"(?:^|[-_./])(?:i?q4(?:_[01k]|_k_[sml]|_nl|_xs|_s|_m)?|i?q3_k_[sml]|iq3_\w+)(?:[-_./]|$)",
+    re.IGNORECASE,
+)
+_DFLY21_LARGE_QUANT_RE = re.compile(
+    r"(?:^|[-_./])(?:q8_0|q6_k|q5_k_[sml]|q5_[01]|bf16|f16|fp16)(?:[-_./]|$)",
+    re.IGNORECASE,
+)
+
+
+def is_dfly21_draft(
+    draft_path: str | Path, *, layout: GgufLayout | None = None, identity: GgufIdentity | None = None,
+) -> bool:
+    """True when the draft is a DFly2.1 (hy_v4_flash_dfly) GGUF or has a dfly2 / dfly2.1 filename."""
+    arch = layout.architecture if layout is not None and layout.architecture else None
+    name = str(layout.kv.get("general.name") or "").strip() if layout is not None else None
+    if arch is None:
+        ident = read_gguf_identity(draft_path) if identity is None else identity
+        arch = ident.architecture
+        name = name or ident.name
+    if arch is not None:
+        return arch.replace("-", "_") == "hy_v4_flash_dfly"
+    label = " ".join(_model_label(t) for t in (name, _basename(draft_path)) if t)
+    return bool(_DFLY21_NAME_RE.search(label))
+
+
+def dfly21_vram_headroom_mib(draft_path: str | Path | None) -> int:
+    """Conservative VRAM headroom for a DFly2.1 drafter (+896 MiB for Q4_K_M ~501 MiB, +1229 MiB for Q8_0/BF16)."""
+    if draft_path is None:
+        return DFLY21_VRAM_HEADROOM_MIB
+    name = _basename(draft_path)
+    if _DFLY21_Q4_RE.search(name):
+        return DFLY21_Q4_VRAM_HEADROOM_MIB
+    if _DFLY21_LARGE_QUANT_RE.search(name):
+        return DFLY21_VRAM_HEADROOM_MIB
+    try:
+        size = Path(draft_path).stat().st_size
+    except OSError:
+        size = 0
+    if DFLY21_Q4_MIN_FILE_BYTES <= size <= DFLY21_Q4_MAX_FILE_BYTES:
+        return DFLY21_Q4_VRAM_HEADROOM_MIB
+    return DFLY21_VRAM_HEADROOM_MIB
+
+
 def detect_draft_type(draft_path: str | Path) -> str | None:
-    """Speculation type of a block-diffusion or MTP draft from its header or filename, None if it is neither."""
+    """Speculation type of a block-diffusion, DFly2.1 or MTP draft from its header or filename, None if it is none."""
     ident = read_gguf_identity(draft_path)
+    if is_dfly21_draft(draft_path, identity=ident):
+        return "draft-dfly21"
     label = " ".join(_model_label(t) for t in (ident.name, _basename(draft_path)) if t)
     if re.search(r"dflash-?2", label):
         return "draft-dflash2"
@@ -1299,8 +1422,6 @@ _COMPUTE_MIB: dict[str, tuple[int, int]] = {
 }
 # Gated delta net models: every full_attention_interval-th layer has a KV cache, the others have recurrent state.
 _DELTA_NET_ARCHS = ("qwen35moe", "qwen4exp")
-# Host lookup tables. llama.cpp keeps input embeddings in RAM even with -ngl all.
-_HOST_TABLE_RE = re.compile(r"^per_layer_token_embd\.")
 # Buffers and vision/draft graph scratch that come on top of a second model file.
 _EXTRA_MODEL_MIB = 256
 _MIB = 1024 * 1024
@@ -1426,7 +1547,10 @@ def _draft_mib(draft: Path, ctx: int) -> int | None:
         return None
     layout = read_gguf_layout(draft)
     state = estimate_context_mib(layout, ctx=ctx, draft=True) if layout is not None else None
-    return _to_mib(size) + sum(state or ()) + _EXTRA_MODEL_MIB
+    mib = _to_mib(size) + sum(state or ()) + _EXTRA_MODEL_MIB
+    if is_dfly21_draft(draft, layout=layout):
+        mib = max(mib, dfly21_vram_headroom_mib(draft))
+    return mib
 
 
 def plan_residency(
@@ -1853,6 +1977,24 @@ def pick_large_moe_memory(
 pick_glm_loop_memory = pick_large_moe_memory  # the name before other models used the same rule
 
 
+def pick_hy_v4_flash_memory(
+    pinned_bytes: int | None, available_bytes: int | None, *, unknown: str = "none",
+) -> tuple[str, bool]:
+    """(-lm mode, whether decode mostly reads from the disk) for Hy4.1-flash.
+
+    Hy4.1-flash keeps its 33.19 GiB Engram shard lazy CPU_Mapped (0 B pinned RAM), so
+    ``pinned_bytes`` excludes it. Leaving HY_V4_FLASH_PIN_RESERVE_BYTES free lets IQ2_M
+    (44.94 GiB pinned) keep full in-graph -lm none on a 64 GB RAM host.
+    """
+    if pinned_bytes is None or available_bytes is None:
+        return unknown, False
+    fits_pinned = pinned_bytes + HY_V4_FLASH_PIN_RESERVE_BYTES <= available_bytes
+    return (
+        "none" if fits_pinned else "auto",
+        pinned_bytes > GLM_LOOP_NVME_MIN_RAM_SHARE * available_bytes,
+    )
+
+
 def plan_nvme(
     mode: str, profile: TierProfile, *, stream: bool, pin_experts: bool = False, threads: int | None = None,
     queue_depth: int | None = None,
@@ -2003,10 +2145,12 @@ def build_server_cmd(
     threads: int | None = None,
     spec_depth: int | None = None,
     cache_mib: int = 0,
+    moe_cache_host_mib: int | None = None,
     jinja: bool = False,
     load_mode: str = "none",
     swa_full: bool = False,
     ludicrous: bool = False,
+    chonk_fast: bool = False,
     no_warmup: bool = False,
     temp: float = 0.0,
     moe_cache_bias: float = 0.0,
@@ -2017,6 +2161,8 @@ def build_server_cmd(
         raise LaunchConfigError(f"--moe-cache-bias must be in 0.0..{MOE_CACHE_BIAS_MAX:.2f}, got {moe_cache_bias}")
     if moe_cache_bias > 0 and not profile.use_cmoe:
         raise LaunchConfigError("--moe-cache-bias requires the CUDA MoE cache (not Vulkan or resident VRAM)")
+    if chonk_fast and not profile.use_cmoe:
+        raise LaunchConfigError("--chonk-fast requires the CUDA MoE cache (not Vulkan or resident VRAM)")
     if not math.isfinite(temp) or temp < 0:
         raise LaunchConfigError("--temp must be finite and non-negative")
     if cache_mib < 0:
@@ -2025,6 +2171,13 @@ def build_server_cmd(
         if profile.resident_vram:
             raise LaunchConfigError("--cache-mib requires --force-cmoe when all weights are resident in VRAM")
         raise LaunchConfigError("--cache-mib requires CUDA with -cmoe")
+    if moe_cache_host_mib is not None:
+        if moe_cache_host_mib < 0:
+            raise LaunchConfigError(f"--moe-cache-host-mib must be non-negative, got {moe_cache_host_mib}")
+        if not profile.use_cmoe:
+            if profile.resident_vram:
+                raise LaunchConfigError("--moe-cache-host-mib requires --force-cmoe when all weights are resident in VRAM")
+            raise LaunchConfigError("--moe-cache-host-mib requires CUDA with -cmoe")
     if mmproj_on_demand and mmproj is None:
         raise LaunchConfigError("--mmproj-on-demand requires --mmproj")
     if no_mmproj_offload and mmproj is None:
@@ -2081,8 +2234,12 @@ def build_server_cmd(
             cmd.extend(["--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.00"])
         elif profile.use_moe_cache_fit:
             cmd.extend(["--moe-cache-fit", "-fitt", str(profile.fitt_mib)])
+        if moe_cache_host_mib is not None:
+            cmd.extend(["--moe-cache-host-mib", str(moe_cache_host_mib)])
         if moe_cache_bias > 0:
             cmd.extend(["--moe-cache-bias", f"{moe_cache_bias:g}"])
+        if chonk_fast:
+            cmd.append("--chonk-fast")
 
     if swa_full:
         cmd.append("--swa-full")
@@ -2101,7 +2258,6 @@ def build_server_cmd(
             cmd.append("--no-mmproj-offload")
 
     if draft is not None:
-        eff_depth = _effective_spec_depth(profile, spec_depth)
         use_nemochonk_wide_spec = _uses_wide_spec(profile, model_family, temp, spec_type)
         if use_nemochonk_wide_spec:
             spec_type = NEMOCHONK_WIDE_SPEC
@@ -2111,6 +2267,15 @@ def build_server_cmd(
             spec_type = "draft-simple"
         else:
             spec_type = "draft-mtp"
+        is_dfly21 = "draft-dfly21" in spec_type.split(",")
+        raw_depth = (
+            DFLY21_DEFAULT_SPEC_DEPTH
+            if (spec_depth is None and is_dfly21 and profile.default_n_parallel == 1)
+            else spec_depth
+        )
+        eff_depth = _effective_spec_depth(profile, raw_depth)
+        if is_dfly21:
+            eff_depth = min(eff_depth, DFLY21_MAX_SPEC_DEPTH)
         cmd.extend([
             "--spec-type", spec_type,
             "--spec-draft-model", _target_path(draft, profile.os_name),
@@ -2193,6 +2358,10 @@ def validate_launch_plan(plan: LaunchPlan) -> None:
             raise LaunchConfigError("Vulkan backend must use static -ot, not CUDA -cmoe/--moe-cache-fit")
         if "--ludicrous" in plan.cmd:
             raise LaunchConfigError("Vulkan backend does not support --ludicrous CUDA cold-tail pruning")
+        if "--chonk-fast" in plan.cmd:
+            raise LaunchConfigError("Vulkan backend does not support --chonk-fast CUDA MoE routing")
+        if "--moe-cache-host-mib" in plan.cmd:
+            raise LaunchConfigError("Vulkan backend does not support --moe-cache-host-mib CUDA MoE caching")
 
     if plan.model_family == "glm-loop" and has_draft and "--swa-full" not in plan.cmd:
         raise LaunchConfigError("GLM-5.4 with speculation needs --swa-full, or a rejected draft can lose tokens of the window")
@@ -2207,6 +2376,10 @@ def validate_launch_plan(plan: LaunchPlan) -> None:
             raise LaunchConfigError("resident-VRAM mode must omit --moe-cache-fit")
         if "--ludicrous" in plan.cmd:
             raise LaunchConfigError("resident-VRAM mode has no cold MoE misses for --ludicrous")
+        if "--chonk-fast" in plan.cmd:
+            raise LaunchConfigError("resident-VRAM mode has no MoE cache for --chonk-fast")
+        if "--moe-cache-host-mib" in plan.cmd:
+            raise LaunchConfigError("resident-VRAM mode must omit --moe-cache-host-mib")
 
 
 # Total context per tier under --preset: (large models, models around 30B).
@@ -2367,6 +2540,7 @@ def create_launch_plan(
     threads: int | None = None,
     spec_depth: int | None = None,
     cache_mib: int = 0,
+    moe_cache_host_mib: int | None = None,
     cache_ram_mib: int | None = None,
     vulkan_gpu_moe_layers: int | None = None,
     force_cmoe: bool = False,
@@ -2375,6 +2549,7 @@ def create_launch_plan(
     disk_stream: bool = False,
     pin_experts: bool = False,
     ludicrous: bool = False,
+    chonk_fast: bool = False,
     no_warmup: bool = False,
     jinja: bool = False,
     temp: float = 0.0,
@@ -2408,6 +2583,8 @@ def create_launch_plan(
         raise LaunchConfigError(f"unsupported --preset '{preset}'; expected {'|'.join(PRESETS)}")
     if preset == "quality" and (ludicrous or moe_cache_bias > 0):
         raise LaunchConfigError("--preset quality is exact; drop --ludicrous and --moe-cache-bias")
+    if preset == "quality" and chonk_fast:
+        raise LaunchConfigError("--preset quality is exact; drop --chonk-fast")
     if preset == "quality" and blackwell_fp4_prefill:
         raise LaunchConfigError("--preset quality is exact; drop --blackwell-fp4-prefill")
     if preset == "low-ram" and eff_backend != "cuda":
@@ -2488,9 +2665,14 @@ def create_launch_plan(
             f"[chonk] -c {size}: GLM-5.4 on a GPU with up to {GLM_LOOP_SMALL_VRAM_GIB} GB keeps its KV cache small, "
             "which leaves more VRAM for experts. Pass -c to change it."
         )
+    use_dfly21 = False
     if draft is not None:
-        dflash = detect_dflash_header(read_gguf_layout(draft))
-        if spec_type is None and dflash is not None:
+        draft_layout = read_gguf_layout(draft)
+        dflash = detect_dflash_header(draft_layout)
+        dfly21 = is_dfly21_draft(draft, layout=draft_layout)
+        if spec_type is None and dfly21:
+            spec_type = "draft-dfly21"
+        elif spec_type is None and dflash is not None:
             spec_type = dflash[0]
         elif spec_type is None and preset is not None:
             spec_type = detect_draft_type(draft)
@@ -2500,7 +2682,16 @@ def create_launch_plan(
                 spec_type = None  # the NemoChonk default, which adds n-gram drafts for a single greedy user
             if spec_type == "draft-dflash2" and spec_depth is None:
                 spec_depth = 4
-        if (
+        use_dfly21 = "draft-dfly21" in (spec_type or "").split(",")
+        if use_dfly21:
+            if spec_depth is None and profile.default_n_parallel == 1:
+                spec_depth = DFLY21_DEFAULT_SPEC_DEPTH
+            elif spec_depth is not None and spec_depth > DFLY21_MAX_SPEC_DEPTH:
+                notes.append(
+                    f"[chonk] draft-dfly21: clamped --spec-draft-n-max from {spec_depth} to {DFLY21_MAX_SPEC_DEPTH}"
+                )
+                spec_depth = DFLY21_MAX_SPEC_DEPTH
+        elif (
             spec_depth is None and dflash is not None and dflash[1] is not None
             and dflash[0] in (spec_type or "").split(",") and profile.default_n_parallel == 1
         ):
@@ -2523,7 +2714,9 @@ def create_launch_plan(
         "--disk-stream": disk_stream,
         "--pin-experts": pin_experts,
         "--ludicrous": ludicrous,
+        "--chonk-fast": chonk_fast,
         "--cache-mib": cache_mib > 0,
+        "--moe-cache-host-mib": moe_cache_host_mib is not None,
         "--moe-cache-bias": moe_cache_bias > 0,
     }
     snapshots = 0
@@ -2531,7 +2724,9 @@ def create_launch_plan(
         snapshots = _effective_spec_depth(profile, spec_depth)
         if _uses_wide_spec(profile, eff_family, temp, spec_type):
             snapshots = 31
-    large_moe = is_large_nvme_moe(eff_family, known, read_gguf_architecture(model))
+    gguf_arch = read_gguf_architecture(model)
+    large_moe = is_large_nvme_moe(eff_family, known, gguf_arch)
+    hy_v4_flash = _is_hy_v4_flash(known, gguf_arch)
     residency = plan_residency(
         model=model,
         profile=profile,
@@ -2557,10 +2752,31 @@ def create_launch_plan(
             profile, resident_vram=False, use_cmoe=True, use_moe_cache_fit=True,
             moe_cache_borrow=1, selective_prefill_stream=1,
         )
+    if use_dfly21 and eff_backend == "cuda" and profile.use_moe_cache_fit:
+        dfly_headroom = dfly21_vram_headroom_mib(draft)
+        profile = replace(profile, fitt_mib=profile.fitt_mib + dfly_headroom)
+        if cache_mib == 0:
+            gib_label = f"{dfly_headroom / 1024:.2f}".rstrip("0").rstrip(".")
+            notes.append(
+                f"[chonk] draft-dfly21: reserved +{dfly_headroom} MiB (~{gib_label} GiB) VRAM headroom "
+                f"for the 0.85B drafter (-fitt {profile.fitt_mib})"
+            )
     auto_load_mode, nvme_stream = "none", False
     if eff_backend == "cuda" and not pin_experts:
         if eff_family == "glm-loop":
             auto_load_mode, nvme_stream = pick_large_moe_memory(model_file_bytes(model), available_ram_bytes)
+        elif hy_v4_flash and profile.use_cmoe and not disk_stream and preset != "low-ram":
+            pinned = hy_v4_flash_pinned_bytes(model)
+            auto_load_mode, nvme_stream = pick_hy_v4_flash_memory(pinned, available_ram_bytes, unknown="none")
+            if (
+                auto_load_mode == "none" and pinned is not None and available_ram_bytes is not None
+                and ((model_file_bytes(model) or 0) > pinned or (read_gguf_host_table_bytes(model) or 0) > 0)
+            ):
+                notes.append(
+                    f"[chonk] Hy4.1-flash: excluding lazy Engram shard (per_layer_token_embd, CPU_Mapped) "
+                    f"from pinned RAM sizing ({pinned / GIB:.2f} GiB pinned vs {available_ram_bytes / GIB:.1f} GiB free); "
+                    "keeping -lm none"
+                )
         elif large_moe and profile.use_cmoe and not disk_stream and preset != "low-ram":
             # Other models keep -lm none when a size is unknown. Disk streaming keeps its own way to read.
             auto_load_mode, nvme_stream = pick_large_moe_memory(
@@ -2641,10 +2857,12 @@ def create_launch_plan(
         threads=threads,
         spec_depth=spec_depth,
         cache_mib=cache_mib,
+        moe_cache_host_mib=moe_cache_host_mib,
         jinja=jinja,
         load_mode=load_mode,
         swa_full=swa_full,
         ludicrous=ludicrous,
+        chonk_fast=chonk_fast,
         no_warmup=no_warmup,
         temp=temp,
         moe_cache_bias=moe_cache_bias,
@@ -2707,6 +2925,16 @@ def create_launch_plan(
             notes.append(balanced_note)
         if disk_stream:
             notes.append("warning: --moe-cache-bias has no effect with disk streaming, routing stays exact")
+    if chonk_fast:
+        notes.append(
+            "[chonk] NON-EXACT opt-in: --chonk-fast enables approximate fast MoE routing, "
+            "so output can differ from exact routing. Needs a v2.4.0 engine."
+        )
+    if moe_cache_host_mib is not None:
+        notes.append(
+            f"[chonk] --moe-cache-host-mib {moe_cache_host_mib}: dynamic host-RAM expert cache budget "
+            "(for >RAM models like GLM-5.4 or Hy4.1-flash). Needs a v2.4.0 engine."
+        )
     rejected_off = {k: "OFF" for k in REJECTED_CLI_FLAGS}
     rejected_off["LLAMA_MMVQ_MXFP4_REUSE"] = "0"
     plan = LaunchPlan(
@@ -2958,7 +3186,10 @@ def estimate_host_ram_bytes(
 
     experts_on_host = profile.backend == "vulkan" or profile.use_cmoe
     weights = target_bytes if experts_on_host else 0
-    if pin_experts and experts_on_host:
+    if experts_on_host and _is_hy_v4_flash_model(model):
+        hy_pinned = hy_v4_flash_pinned_bytes(model)
+        weights = target_bytes if hy_pinned is None else hy_pinned
+    elif pin_experts and experts_on_host:
         weights = read_gguf_expert_bytes(model) or target_bytes
     cache_ram = max(0, int(profile.cache_ram_mib)) * 1024 * 1024
     return weights + draft_bytes + mmproj_bytes + cache_ram + int(HOST_RAM_OVERHEAD_GIB * GIB)
@@ -3106,14 +3337,14 @@ COMMAND_HELP = """commands (optional, all flags above also work with them):
   doctor                    check Python, llama-server, GPU, driver, RAM and disk without using the GPU
   clients NAME              print settings for openwebui, cline, claude-code or openai
 
-MODEL is nemochonk, qwen4, cascade3, ornith15, glm47flash, or a Hugging Face owner/repo.
+MODEL is nemochonk, qwen4, cascade3, ornith15, glm47flash, hy41flash, or a Hugging Face owner/repo.
 Add :QUANT to pick a file, for example: run qwen4:Q6_K
 """
 HF_URL = "https://huggingface.co"
 _HF_FLAG_RE = re.compile(r"--?hf")
 _HF_REPO_RE = re.compile(r"(\w[\w.-]*/\w[\w.-]*)(?::([\w.-]+))?", re.ASCII)
 # Files next to a model that are not the model. A quant tag alone would match some of them.
-_COMPANION_RE = re.compile(r"mmproj|imatrix|(^|/)(mtp-|dflash|draft|eagle3|adapters/|lora)|[-_.]draft[-_.]", re.IGNORECASE)
+_COMPANION_RE = re.compile(r"mmproj|imatrix|(^|/)(mtp-|dflash|dfly|draft|eagle3|adapters/|lora)|[-_.]draft[-_.]|[-_.]dfly", re.IGNORECASE)
 _SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})(?=\.gguf$)", re.IGNORECASE)
 
 
@@ -3130,9 +3361,10 @@ class HubFile:
 class ModelPack:
     alias: str
     repo: str
-    files: tuple[HubFile, ...]  # the first one is the default
+    files: tuple[HubFile, ...]  # the first one is the default; empty resolves from the Hub listing
     draft: HubFile | None = None
     host_table: HubFile | None = None  # replaces shard 2 and stays in RAM (--ple)
+    default_quant: str = ""  # fallback quant when files is empty
 
 
 # Sizes and SHA-256 values match the README tables. The host table hash comes from the Hub.
@@ -3176,6 +3408,13 @@ MODEL_PACKS: tuple[ModelPack, ...] = (
         HubFile("GLM-4.7-Flash-Q8_0-BF16p.gguf", 33862223168,
                 "3030f56370431ba5806c6d348fa9b70d0ce458ee827a42c0506c809f42ee2289", "Q8_0-BF16p"),
     )),
+    ModelPack(
+        "hy41flash",
+        "V3sr/Hy4.1-flash-chonk-GGUF",
+        (),
+        draft=HubFile("Hy4.1-flash-DFly2.1-Q4_K_M.gguf"),
+        default_quant="IQ2_M",
+    ),
 )
 
 
@@ -3306,19 +3545,27 @@ def resolve_hub_model(spec: str, args: argparse.Namespace, *, offline: bool) -> 
     repo = pack.repo if pack else repo
     folder = _models_dir(args).joinpath(*repo.split("/"))
     draft = pack.draft if pack and not args.no_draft and args.draft is None and (args.n_parallel or 1) <= 16 else None
-    if pack:
+    if pack and pack.files:
         known = _pick_pack_file(pack, quant) if quant else pack.files[0]
         if known is not None:
             return HubModel(repo, known.tag, folder, (known,), draft, pack.host_table)
+    eff_quant = quant or (pack.default_quant if pack and pack.default_quant else "")
     if offline:
         stem = re.sub(r"(-chonk)?[-_.]GGUF$", "", repo.split("/")[1], flags=re.IGNORECASE)
         notes = ["Note: the file name is a guess, because this command does not use the network. A real run asks Hugging Face."]
-        if pack:
+        if pack and pack.files:
             tags = ", ".join(f.tag for f in pack.files)
             notes.insert(0, f"WARNING: {quant} is not in the list of files for this repository. Known: {tags}")
-        guess = HubFile(f"{stem}-{quant or 'Q4_K_M'}.gguf")
-        return HubModel(repo, quant or "Q4_K_M", folder, (guess,), draft, None, tuple(notes))
-    files, tag = _select_hub_files(repo, quant, _hub_listing(repo), split_ok=pack is not None and pack.host_table is not None)
+        guess = HubFile(f"{stem}-{eff_quant or 'Q4_K_M'}.gguf")
+        return HubModel(repo, eff_quant or "Q4_K_M", folder, (guess,), draft, None, tuple(notes))
+    listing = _hub_listing(repo)
+    files, tag = _select_hub_files(repo, eff_quant, listing, split_ok=pack is not None and pack.host_table is not None)
+    if draft is not None and draft.sha256 is None:
+        by_name = {f.name: f for f in listing}
+        draft = by_name.get(draft.name) or next(
+            (f for f in listing if f.name.lower().endswith(".gguf") and is_dfly21_draft(f.name)),
+            draft,
+        )
     table = pack.host_table if pack and _SHARD_RE.search(files[0].name) and len(files) == 1 else None
     return HubModel(repo, tag, folder, files, draft, table)
 
@@ -3581,7 +3828,7 @@ def run_doctor(args: argparse.Namespace) -> int:
                 add(False, f"GPU {i}: could not read this nvidia-smi line: {line}", "Pass --vram-gib when you start a model.", bad="warn")
             if driver.split(".")[0].isdigit() and int(driver.split(".")[0]) < 525:
                 add(False, f"driver {driver} is too old for CUDA 12", "Update the NVIDIA driver.")
-    smallest = min(pack.files[0].size or 0 for pack in MODEL_PACKS)
+    smallest = min((pack.files[0].size for pack in MODEL_PACKS if pack.files and pack.files[0].size), default=0)
     ram = read_mem_available_bytes()
     add(ram is None or ram >= smallest, f"free RAM: {_gib(ram)}",
         f"The smallest model pack is {_gib(smallest)}. --preset auto reads experts from disk when RAM is short, which is slower.", bad="warn")
@@ -3695,9 +3942,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    "leave it off for speed benchmarks. Needs a v2.3.0 engine")
     p.add_argument("--nvme-direct-decode", choices=NVME_DIRECT_DECODE_MODES, default="auto",
                    help="Read missing experts with direct I/O during decode. auto: on for GLM-5.4 and other large MoE models "
-                   "(NemoChonk-Flash-422B, GLM-5.3-Flash, DeepSeek-V4.1-Flash, MiniMax-M3, Kimi-K3.1, Step-3.5, Mistral-Large-4) when "
-                   "the model is over 1.2x the free RAM; on: also maps the model file (-lm auto); off: sets CHONK_NVME_DIRECT_DECODE=0. "
-                   "Needs a v2.3.0 engine. Default: auto")
+                   "(NemoChonk-Flash-422B, GLM-5.3-Flash, DeepSeek-V4.1-Flash, Hy4.1-flash, MiniMax-M3, Kimi-K3.1, Step-3.5, "
+                   "Mistral-Large-4) when the model is over 1.2x the free RAM; on: also maps the model file (-lm auto); off: "
+                   "sets CHONK_NVME_DIRECT_DECODE=0. Needs a v2.3.0 engine. Default: auto")
     p.add_argument("--nvme-threads", type=int, default=None, metavar="N",
                    help=f"Reader threads for direct I/O (1..{NVME_THREADS_MAX}). Needs a v2.3.0 engine. Default: engine default (8)")
     p.add_argument("--nvme-qd", type=int, default=None, metavar="N",
@@ -3710,9 +3957,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Opt in to extending MTP drafts with repeated cycles and counted numbers (needs --draft, -np 1 and --temp 0). "
                    "Needs a v2.3.0 engine. Default: off")
     p.add_argument("--spec-depth", type=int, default=None,
-                   help="Draft depth (default 2, or block size - 1 for a DFlash draft. Capped at 2 for 2-10 slots and 1 for 11-16 slots. Omit --draft above 16 slots.)")
+                   help="Draft depth (default 2, 5 for DFly2.1 capped at 7, or block size - 1 for a DFlash draft. Capped at 2 for 2-10 slots and 1 for 11-16 slots. Omit --draft above 16 slots.)")
     p.add_argument("--cache-mib", type=int, default=0,
                    help="Fixed CUDA MoE cache in MiB (0 = automatic, a fixed size requires --force-cmoe on 96GB)")
+    p.add_argument(
+        "--moe-cache-host-mib", type=int, default=None, metavar="N",
+        help=(
+            "Dynamic host-RAM expert cache budget in MiB, passed to llama-server "
+            "(for >RAM models like GLM-5.4 or Hy4.1-flash). Needs a v2.4.0 engine. Default: unset"
+        ),
+    )
     p.add_argument("--cache-ram", dest="cache_ram_mib", type=int, default=None, help="Prompt cache RAM in MiB")
     p.add_argument("--vulkan-gpu-moe-layers", type=int, default=None,
                    help="MoE layers kept on GPU under --backend vulkan (default: 3, or 0 with --preset on 8GB and 10GB)")
@@ -3756,6 +4010,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Opt in to experimental cache-aware cold-tail expert pruning "
             "(drops cold PCIe misses below 8%% of selected router weight; default off, KLD-gated <= 0.010)"
+        ),
+    )
+    p.add_argument(
+        "--chonk-fast",
+        action="store_true",
+        help=(
+            "NON-EXACT opt-in: enable approximate fast MoE routing in llama-server "
+            "(passes --chonk-fast; output can differ from exact routing). Needs a v2.4.0 engine. Default: off"
         ),
     )
     p.add_argument(
@@ -3830,6 +4092,7 @@ def _plan_from_args(args: argparse.Namespace, hub: HubModel | None) -> LaunchPla
         threads=args.threads,
         spec_depth=args.spec_depth,
         cache_mib=args.cache_mib,
+        moe_cache_host_mib=args.moe_cache_host_mib,
         cache_ram_mib=args.cache_ram_mib,
         vulkan_gpu_moe_layers=args.vulkan_gpu_moe_layers,
         force_cmoe=args.force_cmoe,
@@ -3838,6 +4101,7 @@ def _plan_from_args(args: argparse.Namespace, hub: HubModel | None) -> LaunchPla
         disk_stream=args.disk_stream,
         pin_experts=args.pin_experts,
         ludicrous=args.ludicrous,
+        chonk_fast=args.chonk_fast,
         no_warmup=args.no_warmup,
         jinja=args.jinja,
         temp=args.temp,

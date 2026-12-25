@@ -11,7 +11,7 @@ You need git, CMake 3.21+, a C++ compiler and the CUDA toolkit (12.4 or newer, 1
 The script:
 
 1. Fetches llama.cpp at the pinned base commit (`80ca635e13fe0baadbb82861e5937b0400ce7ba2`) into `llama_src/` and checks the SHA.
-2. Applies [`patches/chonk-v2.3.patch`](../patches/chonk-v2.3.patch), which contains the whole chonk engine. Re-running is safe: an already applied patch is skipped. A source tree patched by an older chonk.cpp release is rejected, so delete `llama_src` once when you upgrade.
+2. Applies [`patches/chonk-v2.4.patch`](../patches/chonk-v2.4.patch), which contains the whole chonk engine. Re-running is safe: an already applied patch is skipped. A source tree patched by an older chonk.cpp release is rejected, so delete `llama_src` once when you upgrade.
 3. Builds `llama-server`, `llama-cli` and `llama-perplexity` for the compute capability `nvidia-smi` reports (for example `86` on an RTX 3090).
 
 Options:

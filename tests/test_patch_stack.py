@@ -1,4 +1,4 @@
-"""CPU-only tests for the engine patch: patches/chonk-v2.3.patch over the pinned llama.cpp base.
+"""CPU-only tests for the engine patch: patches/chonk-v2.4.patch over the pinned llama.cpp base.
 
 Zero GPU usage, zero network calls. The apply test needs a local llama.cpp checkout
 that contains the pinned commit (CHONK_LLAMA_SRC or ./llama_src).
@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 PINNED_BASE_COMMIT = "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
-PATCH = ROOT / "patches" / "chonk-v2.3.patch"
+PATCH = ROOT / "patches" / "chonk-v2.4.patch"
 
 
 @pytest.fixture(scope="module")
@@ -109,9 +109,9 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
         "tests/chonk/test-draft-fit.cpp",
     }
     assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
-    # chonk code lives in new files. 88 = 77 for chonk + 11 only for the backport of llama.cpp PR 35707.
+    # chonk code lives in new files. v2.4.0: 93 modified upstream files (82 chonk + 11 PR 35707), 170 new chonk files.
     new = patch_text.count("\nnew file mode ")
-    assert (len(files) - new, new) == (88, 126), "Update the file counts in README.md and docs/BENCHMARKS.md too"
+    assert (len(files) - new, new) == (93, 170), "Update the file counts in README.md and docs/BENCHMARKS.md too"
 
 
 # --- features that must stay in the engine --------------------------------------------

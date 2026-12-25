@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build chonk.cpp on Linux from source.
 #
-# Fetches llama.cpp at the pinned base commit, applies patches/chonk-v2.3.patch (the
+# Fetches llama.cpp at the pinned base commit, applies patches/chonk-v2.4.patch (the
 # whole chonk engine in one patch), then builds llama-server, llama-cli and
 # llama-perplexity with CUDA (or Vulkan).
 #
@@ -20,9 +20,10 @@ ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 LLAMA_CPP_REPO="${LLAMA_CPP_REPO:-https://github.com/ggml-org/llama.cpp.git}"
 LLAMA_CPP_BASE_SHA="${LLAMA_CPP_BASE_SHA:-80ca635e13fe0baadbb82861e5937b0400ce7ba2}"
-# Engine commit that patches/chonk-v2.3.patch was exported from. Keep in sync with release-binaries.yml.
-CHONK_ENGINE_COMMIT="${CHONK_ENGINE_COMMIT:-f1abcd2faf7bb445cf104796d40e75a8e8204f25}"
-CHONK_PATCH="${ROOT_DIR}/patches/chonk-v2.3.patch"
+# Engine commit that patches/chonk-v2.4.patch was exported from (update once final v2.4 engine commit lands).
+# Keep in sync with release-binaries.yml.
+CHONK_ENGINE_COMMIT="${CHONK_ENGINE_COMMIT:-f6a079df94c24a7d56dbce707f8c22e0aae410ce}"
+CHONK_PATCH="${ROOT_DIR}/patches/chonk-v2.4.patch"
 
 SRC_DIR="${ROOT_DIR}/llama_src"
 BUILD_DIR=""
@@ -47,10 +48,11 @@ Options:
   --build-dir DIR      CMake build dir (default: <src>/build)
   --cuda-archs ARCHS   auto (default, from nvidia-smi), all, native, or a CMake list like "86;89"
   --build-type TYPE    CMake build type (default: Release)
-  --v2.3, --low-ram    Accepted for compatibility. Every build uses patches/chonk-v2.3.patch.
+  --v2.4, --v2.3, --low-ram
+                       Accepted for compatibility. Every build uses patches/chonk-v2.4.patch.
                        With --no-fetch they still turn on the chonk CMake flags.
   --v1.2, --v2, --v2.0, --v2.1, --v2.2
-                       Deprecated, same as --v2.3. The older patches are gone.
+                       Deprecated, same as --v2.4. The older patches are gone.
   --no-fetch           Use --src as-is: no clone, no SHA check, no patching
   --vulkan             Build the Vulkan backend instead of CUDA
   --portable           Build a portable x86-64 AVX2/FMA CPU backend (-DGGML_NATIVE=OFF,
@@ -81,9 +83,9 @@ while [[ $# -gt 0 ]]; do
     --build-type) BUILD_TYPE="$2"; shift 2 ;;
     -j|--jobs) JOBS="$2"; shift 2 ;;
     --v1.2|--v2|--v2.0|--v2.1|--v2.2)
-      echo "warning: $1 is deprecated and now builds the v2.3 engine (patches/chonk-v2.3.patch)." >&2
+      echo "warning: $1 is deprecated and now builds the v2.4 engine (patches/chonk-v2.4.patch)." >&2
       CHONK_FLAGS=1; shift ;;
-    --v2.3|--low-ram) CHONK_FLAGS=1; shift ;;
+    --v2.3|--v2.4|--low-ram) CHONK_FLAGS=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --vulkan) USE_VULKAN=1; shift ;;
     --portable) PORTABLE=1; shift ;;
@@ -183,13 +185,13 @@ resolve_cuda_archs() {
 apply_chonk_patch() {
   local name
   name="$(basename -- "${CHONK_PATCH}")"
-  if [[ ! -f "${CHONK_PATCH}" ]]; then
-    echo "error: patch not found: ${CHONK_PATCH}" >&2
-    exit 1
-  fi
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "+ git -C ${SRC_DIR} apply --whitespace=error ${CHONK_PATCH}"
     return 0
+  fi
+  if [[ ! -f "${CHONK_PATCH}" ]]; then
+    echo "error: patch not found: ${CHONK_PATCH}" >&2
+    exit 1
   fi
   if git -C "${SRC_DIR}" apply --reverse --check "${CHONK_PATCH}" >/dev/null 2>&1; then
     echo "Already applied: ${name}"
