@@ -61637,7 +61637,7 @@ index 0e26705df1840c898ab243246bace70ce48dfd06..173ff7a8e46a2e770e3f91c5622104fd
          for (uint32_t i = n_new; i < n_new_g; ++i, ++pad_cell) {
              while (pad_cell < n_cells && is_rep[pad_cell]) {
 diff --git a/src/llama-memory-hybrid-idx.h b/src/llama-memory-hybrid-idx.h
-index a53ae747b0514a2acc760e9d8504eea312510d30..a3239cc1eaa9c610cbdd43e4c36a375e78ff1027 100644
+index a53ae747b0514a2acc760e9d8504eea312510d30..2909cee925cc535a656f00d2130eff92b1697b56 100644
 --- a/src/llama-memory-hybrid-idx.h
 +++ b/src/llama-memory-hybrid-idx.h
 @@ -1,5 +1,6 @@
@@ -61658,7 +61658,46 @@ index a53ae747b0514a2acc760e9d8504eea312510d30..a3239cc1eaa9c610cbdd43e4c36a375e
                       bool   v_trans,
                   uint32_t   kv_size,
                   uint32_t   n_swa,
-@@ -61,6 +66,9 @@ public:
+@@ -45,6 +50,38 @@ public:
+                const char * attn_mmap_dir = nullptr,
+     const layer_filter_cb & filter_attn_mmap = nullptr);
+ 
++    // Upstream-compatible 19-arg overload: indexer follows type_k with legacy layout and no attn mmap.
++    llama_memory_hybrid_idx(
++        const llama_model & model,
++                     bool   no_alloc,
++                ggml_type   type_k,
++                ggml_type   type_v,
++                     bool   v_trans,
++                 uint32_t   kv_size,
++                 uint32_t   n_swa,
++           llama_swa_type   swa_type,
++                ggml_type   type_r,
++                ggml_type   type_s,
++                 uint32_t   rs_size,
++                 uint32_t   n_seq_max,
++                 uint32_t   n_rs_seq,
++                     bool   rs_replay,
++                     bool   offload,
++                     bool   unified,
++    const layer_filter_cb & filter_attn,
++    const layer_filter_cb & filter_recr,
++    const layer_filter_cb & filter_idx) :
++        llama_memory_hybrid_idx(
++            model, no_alloc, type_k, type_v,
++            /* type_k_idx       */ type_k,
++            /* n_ubatch_compact */ 0,
++            v_trans, kv_size, n_swa, swa_type,
++            type_r, type_s, rs_size,
++            n_seq_max, n_rs_seq, rs_replay, offload, unified,
++            filter_attn, filter_recr, filter_idx,
++            /* attn_mmap_dir    */ nullptr,
++            /* filter_attn_mmap */ nullptr) {}
++
+     // Defined out of line because kpool_layout is incomplete here.
+     ~llama_memory_hybrid_idx();
+ 
+@@ -61,6 +98,9 @@ public:
  
      llama_memory_context_ptr init_update(llama_context * lctx, bool optimize) override;
  
@@ -61668,7 +61707,7 @@ index a53ae747b0514a2acc760e9d8504eea312510d30..a3239cc1eaa9c610cbdd43e4c36a375e
      void clear(bool data) override;
  
      bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
-@@ -80,7 +88,17 @@ public:
+@@ -80,7 +120,17 @@ public:
      // llama_memory_hybrid_idx specific API
      //
  
@@ -61687,7 +61726,7 @@ index a53ae747b0514a2acc760e9d8504eea312510d30..a3239cc1eaa9c610cbdd43e4c36a375e
  
      // The model's indexer pool size.
      uint32_t get_kpool() const { return hparams_idx.indexer_kpool; }
-@@ -130,8 +148,19 @@ private:
+@@ -130,8 +180,19 @@ private:
      // llama_kv_cache keeps a reference to what it is given
      llama_hparams hparams_idx;
  
@@ -61707,7 +61746,7 @@ index a53ae747b0514a2acc760e9d8504eea312510d30..a3239cc1eaa9c610cbdd43e4c36a375e
      // unique_ptr because kpool_layout is incomplete here
      std::unique_ptr<kpool_layout> kpool_lay;
  
-@@ -204,9 +233,16 @@ public:
+@@ -204,9 +265,16 @@ public:
      // llama_memory_hybrid_idx_context specific API
      //
  
