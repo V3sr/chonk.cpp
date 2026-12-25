@@ -379,10 +379,10 @@ def test_roadmap_doc_clean_and_readme_links_valid() -> None:
     assert "scripts/install.ps1" in readme
     assert "docs/BENCHMARKS.md" in readme
     for asset in (
-        "docs/visuals_v2/chonk_v24_hero_dark.svg",
-        "docs/visuals_v2/chonk_v24_hero_light.svg",
-        "docs/visuals_v2/chonk_v24_arch_dark.svg",
-        "docs/visuals_v2/chonk_v24_arch_light.svg",
+        "docs/visuals_v2/chonk_v24_hero_dark.png",
+        "docs/visuals_v2/chonk_v24_hero_light.png",
+        "docs/visuals_v2/chonk_v24_arch_dark.png",
+        "docs/visuals_v2/chonk_v24_arch_light.png",
         "docs/visuals_v2/chonk_v2_5090_8agent_race_readme.gif",
         "docs/charts_v2/card_v24_cold_speedups_dark.png",
         "docs/charts_v2/card_v24_cold_speedups_light.png",
