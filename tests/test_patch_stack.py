@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-PINNED_BASE_COMMIT = "80ca635e13fe0baadbb82861e5937b0400ce7ba2"
+PINNED_BASE_COMMIT = "5090ef2882aa8c665218b633b840ef48afd186c0"
 PATCH = ROOT / "patches" / "chonk-v2.4.patch"
 
 
@@ -110,9 +110,9 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
         "tests/chonk/test-draft-fit.cpp",
     }
     assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
-    # chonk code lives in new files. v2.4.2: 95 modified upstream files (84 chonk + 11 PR 35707), 175 new chonk files.
+    # chonk code lives in new files. Rebased onto Dec 25 upstream 5090ef28: 87 modified upstream files, 173 new chonk files.
     new = patch_text.count("\nnew file mode ")
-    assert (len(files) - new, new) == (95, 175), "Update the file counts in README.md and docs/BENCHMARKS.md too"
+    assert (len(files) - new, new) == (87, 173), "Update the file counts in README.md and docs/BENCHMARKS.md too"
 
 
 # --- features that must stay in the engine --------------------------------------------
@@ -221,8 +221,8 @@ FEATURES: dict[str, tuple[str, ...]] = {
     ),
     "pr-14-sparse-attention": (
         "int64_t   n_kv_max) const",
-        "auto * kv_rows = mask ? nullptr : inp->self_attn_mask.rows;",
-        "il, mask, mask ? hparams.indexer_top_k : 0);",
+        "ggml_tensor * kv_rows = mask ? nullptr : inp->self_attn_mask.rows;",
+        "n_kv_max = n_top;",
     ),
     "v2.0.1-fixes": (
         'return neg_env != env ? neg_env : "";',
@@ -230,7 +230,7 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "in-graph MoE cache/prefetch disabled",
     ),
     "v2.0.2-fixes": (
-        "params_base.fit_params || params_base.moe_cache_fit",
+        "params_base.mmproj_reserve.add(",
         "[chonk] in_graph=",
         "chonk_multiuser_rs_draft_cap",
     ),
