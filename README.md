@@ -1,22 +1,22 @@
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals_v2/chonk_v24_hero_dark.png"><img src="docs/visuals_v2/chonk_v24_hero_light.png" alt="chonk.cpp v2.4.1: sparse MoE inference on one NVIDIA GPU with standard GGUFs. Cold decode with unpruned routing on V3sr Hy4.1-flash IQ2_M-Q6p: 101.1 tok/s on one RTX 5090 (5.77x vs untuned CPU offload), 94.3 tok/s on one RTX 6000 Ada (5.21x), 41.8 tok/s on one RTX 3090 (2.71x)."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals_v2/chonk_v24_hero_dark.png"><img src="docs/visuals_v2/chonk_v24_hero_light.png" alt="chonk.cpp v2.4.2: sparse MoE inference on one NVIDIA GPU with standard GGUFs. Cold decode with unpruned routing on V3sr Hy4.1-flash IQ2_M-Q6p: 101.1 tok/s on one RTX 5090 (5.77x vs untuned CPU offload), 94.3 tok/s on one RTX 6000 Ada (5.21x), 41.8 tok/s on one RTX 3090 (2.71x)."></picture>
 
 **chonk.cpp runs sparse MoE models on a single GPU.** It keeps hot experts in VRAM and streams the rest from system RAM or NVMe. It supports CUDA and Vulkan. The [model library](#supported-models) covers 12 to 96 GB NVIDIA GPUs with standard GGUFs for **Hy4.1-flash (220B)**, **NemoChonk-95B**, **GLM-5.4 (754B)** and **Qwen4-35B-A3B**.
 
-[Quickstart](#quickstart) | [Models](#supported-models) | [What's New](#whats-new-in-v241) | [GPUs & Speed](#gpus--speed) | [Serving](#multi-user-serving--live-race) | [Quality](#quality--fidelity) | [Benchmarks](docs/BENCHMARKS.md) | [Clients](docs/CLIENTS.md) | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/V3sr/chonk.cpp/blob/main/release_bundle/colab_g4_nemochonk_nano.ipynb)
+[Quickstart](#quickstart) | [Models](#supported-models) | [What's New](#whats-new-in-v242) | [GPUs & Speed](#gpus--speed) | [Serving](#multi-user-serving--live-race) | [Quality](#quality--fidelity) | [Benchmarks](docs/BENCHMARKS.md) | [Clients](docs/CLIENTS.md) | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/V3sr/chonk.cpp/blob/main/release_bundle/colab_g4_nemochonk_nano.ipynb)
 
 ## Quickstart
 
-Install [v2.4.1](https://github.com/V3sr/chonk.cpp/releases/tag/v2.4.1) with 64-bit Python 3.10+, a CUDA-compatible NVIDIA driver and an x86-64 CPU with AVX2, FMA, F16C and BMI2.
+Install [v2.4.2](https://github.com/V3sr/chonk.cpp/releases/tag/v2.4.2) with 64-bit Python 3.10+, a CUDA-compatible NVIDIA driver and an x86-64 CPU with AVX2, FMA, F16C and BMI2.
 
 **Windows PowerShell**
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.4.1/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
-powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version v2.4.1
+Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.4.2/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version v2.4.2
 ```
 **Linux Bash**
 ```bash
-curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.4.1/scripts/install.sh &&
-bash install.sh --version v2.4.1
+curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.4.2/scripts/install.sh &&
+bash install.sh --version v2.4.2
 ```
 
 Both installers detect CUDA or Vulkan and verify the download's SHA-256. On WSL2, update the NVIDIA driver in Windows only.
@@ -45,11 +45,11 @@ chonk -m NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4.gguf -md mtp-NemoChonk-Nano-Q
 For a manual install, verify the archive in its download folder.
 
 ```bash
-curl -fLO https://github.com/V3sr/chonk.cpp/releases/download/v2.4.1/SHA256SUMS.txt &&
+curl -fLO https://github.com/V3sr/chonk.cpp/releases/download/v2.4.2/SHA256SUMS.txt &&
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 ```powershell
-Invoke-WebRequest https://github.com/V3sr/chonk.cpp/releases/download/v2.4.1/SHA256SUMS.txt -UseBasicParsing -OutFile SHA256SUMS.txt
+Invoke-WebRequest https://github.com/V3sr/chonk.cpp/releases/download/v2.4.2/SHA256SUMS.txt -UseBasicParsing -OutFile SHA256SUMS.txt
 Get-ChildItem chonk-*.zip | ForEach-Object { if (Select-String -Quiet -SimpleMatch (Get-FileHash $_).Hash SHA256SUMS.txt) { "OK $_" } else { "MISMATCH $_" } }
 ```
 
@@ -171,12 +171,13 @@ llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --ple Qwen4-35B-A3B-
 
 </details>
 
-## What's New in v2.4.1
+## What's New in v2.4.2
 
+- **Issue #7 & hotfixes.** Restored >65K top-k fallback to multi-CTA upstream `top_k_radix_cuda`, suppressed the `--moe-cache-cpu-share` hint on pinned CUDA experts, fixed `CHONK_STARTUP_SEED=1` prefill-lease headroom and `h2d_budget`, fixed `DRAFT_DFLY21` draft-skip and on-demand `mmproj` host RAM budgeting, added a wide-step fusion overlap guard, and hardened Windows `install.ps1` (`-ExecutionPolicy Bypass`, full-path `PATH`, OEM `chonk.cmd`).
 - **Routing.** Fixed biased-router scoring in `--chonk-fast`. [Verification and limits](#quality--fidelity).
-- **CUDA.** Fixed `--no-mmproj-offload` cache sizing by device. Radix top-k now supports 131,072 tokens ([#7](https://github.com/V3sr/chonk.cpp/issues/7)).
+- **CUDA.** Fixed `--no-mmproj-offload` cache sizing by device ([#7](https://github.com/V3sr/chonk.cpp/issues/7)).
 - **Loader.** V3sr BF16p accepts BF16 `engram_lookup_norm` and bare `exp_probs_b`.
-- **Launcher.** Added 24 GB 4-bit drafter guards and Windows `mmap` + HostTier checks. Optional adaptive drafting uses `CHONK_DFLY21_EWMA_ADAPT=1`. `CHONK_STARTUP_SEED=1` is off by default; without a `CHONK_STARTUP_SEED_FILE` trace it targets short cold starts and can slow the first long prompt.
+- **Launcher.** Added `glm54` and `nemo422b` model pack aliases, 24 GB 4-bit drafter guards, and Windows `mmap` + HostTier checks. Optional adaptive drafting uses `CHONK_DFLY21_EWMA_ADAPT=1`. `CHONK_STARTUP_SEED=1` is off by default; without a `CHONK_STARTUP_SEED_FILE` trace it targets short cold starts and can slow the first long prompt.
 - **Hy4.1-flash (220B).** Lazy-mapped 33.2 GiB Engram shard, 0.85B DFly2.1 draft (`--spec-type draft-dfly21`) and optional CUDA fusion (`CHONK_HY4_FUSED_OPS=1`) adapted from MIT-licensed `valinor-llm`.
 - **Beyond RAM.** `--moe-cache-host-mib` dynamically caches experts in RAM for models like GLM-5.4 (754B). `HostCopyPlan` partially pins `CUDA_Host` memory ([PR #15](https://github.com/V3sr/chonk.cpp/pull/15) by `@carteakey`).
 - **Engine.** Fixed negative expert IDs writing out of bounds in `mmvq.cu` ([#9](https://github.com/V3sr/chonk.cpp/issues/9)). Aligned DFlash-2 with upstream `#35740` and `#35503`. `chonk_launch.py` supports Hy4.1-flash, `--chonk-fast` and `--moe-cache-host-mib`.
@@ -340,7 +341,7 @@ Quant-vs-BF16 KLD for Hy4.1-flash IQ2_M-Q6p is not measured yet.
 </details>
 <details><summary>Architecture and expert transfers</summary>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals_v2/chonk_v24_arch_dark.png"><img src="docs/visuals_v2/chonk_v24_arch_light.png" alt="chonk.cpp v2.4.1 VRAM expert cache, dynamic HostTier, and lazy Engram architecture"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/visuals_v2/chonk_v24_arch_dark.png"><img src="docs/visuals_v2/chonk_v24_arch_light.png" alt="chonk.cpp v2.4.2 VRAM expert cache, dynamic HostTier, and lazy Engram architecture"></picture>
 
 </details>
 <details><summary>Implementation, source builds and receipts</summary>
