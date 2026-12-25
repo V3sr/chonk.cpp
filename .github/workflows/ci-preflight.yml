@@ -118,6 +118,12 @@ jobs:
             test-chonk-ostinato \
             test-chonk-draft-policy-fp \
             test-chonk-seams \
+            test-chonk-seams-2a \
+            test-chonk-seams-2b \
+            test-chonk-seams-2c \
+            test-chonk-deepseek41-2d \
+            test-chonk-glm54-3a \
+            test-chonk-moe-cache-ops \
             test-chonk-hy4-ops \
             test-chonk-suffix-anchor \
             test-chonk-glm-loop-2e \
@@ -139,7 +145,7 @@ jobs:
             test-chonk-decode-turbo \
             test-chonk-backend-ops
           ctest --test-dir llama_build --output-on-failure \
-            -R "^test-chonk-(prefill|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|hy4-ops|suffix-anchor|glm-loop-2e|apro-moe|loop-exit|bevy-wave|rivet-selfspec|aeons-budget|coprune|lane2|wave-c2|dfly21|dflash2-nemo|hy41|ese-compact|partial-pin|mxcode2b|args|decode-turbo)$"
+            -R "^test-chonk-(prefill|prefill-q8-int8|prefill-q8-mx|prefill-pp32k-threshold|prefill-pp32k-global|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|seams-2a|seams-2b|seams-2c|deepseek41-2d|glm54-3a|moe-cache-ops|hy4-ops|suffix-anchor|glm-loop-2e|apro-moe|loop-exit|bevy-wave|rivet-selfspec|aeons-budget|coprune|lane2|wave-c2|dfly21|dflash2-nemo|hy41|ese-compact|partial-pin|mxcode2b|args|decode-turbo)$"
           ccache -s
 
   windows-installer-ps51:

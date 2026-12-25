@@ -25,7 +25,7 @@ permissions:
 env:
   LLAMA_CPP_BASE_SHA: "5090ef2882aa8c665218b633b840ef48afd186c0"
   # Engine commit that patches/chonk-v2.4.patch was exported from.
-  CHONK_ENGINE_COMMIT: "af1aa1da3de05d667a4c29fd0b09736e5e5e95c1"
+  CHONK_ENGINE_COMMIT: "6be7762afad048eea885aa97e74382c1d8b74268"
   CUDA_VERSION: "12.8.0"
   CUDA_ARCHS: "75;80;86;89;120a-real"
   VULKAN_VERSION: "1.4.357.0"
