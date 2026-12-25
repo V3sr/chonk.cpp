@@ -39052,6 +39052,475 @@ index 0000000000000000000000000000000000000000..2fb1ab6c77612611ed14ed8a09056593
 +};
 +
 +} // namespace chonk
+diff --git a/src/chonk/bevy-wave.h b/src/chonk/bevy-wave.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f90992e25eaa22ce7ba35d755a05a94a64759591
+--- /dev/null
++++ b/src/chonk/bevy-wave.h
+@@ -0,0 +1,463 @@
++#pragma once
++
++// Wave A3: Bevy (arXiv:2611.04794, wave_a3_a4_design.md section 1.2)
++// Graph-Static Ready/Wait MoE Micro-Wave Policy & CPU Reference Verifier.
++//
++// Pure C++17 header-only implementation:
++// - Zero CUDA / ggml / wall-clock dependencies.
++// - Strictly deterministic and clock-free.
++// - Windows (std::min)/(std::max) macro-safe.
++// - OFF by default (CHONK_BEVY_WAVES=0): stack-only env probe, zero heap
++//   allocations, zero secondary env reads when disabled.
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <limits>
++#include <vector>
++
++namespace chonk {
++
++namespace detail {
++
++inline int32_t bevy_clamp_i32(int32_t x, int32_t lo, int32_t hi) {
++    return (std::max)(lo, (std::min)(x, hi));
++}
++
++inline float bevy_clamp_f32(float x, float lo, float hi) {
++    return (std::max)(lo, (std::min)(x, hi));
++}
++
++inline bool bevy_read_env_small(const char * name, char * dst, size_t dst_cap) {
++    if (name == nullptr || *name == '\0' || dst == nullptr || dst_cap == 0u) {
++        return false;
++    }
++    dst[0] = '\0';
++#ifdef _MSC_VER
++    size_t required = 0u;
++    if (getenv_s(&required, dst, dst_cap, name) != 0 || required <= 1u) {
++        dst[0] = '\0';
++        return false;
++    }
++    return dst[0] != '\0';
++#else
++    const char * val = std::getenv(name);
++    if (val == nullptr || *val == '\0') {
++        return false;
++    }
++    const size_t n = std::strlen(val);
++    if (n >= dst_cap) {
++        return false;
++    }
++    std::memcpy(dst, val, n + 1u);
++    return true;
++#endif
++}
++
++inline int32_t bevy_parse_i32(const char * s, int32_t def, int32_t lo, int32_t hi) {
++    if (s == nullptr || *s == '\0') {
++        return def;
++    }
++    char * end = nullptr;
++    const long x = std::strtol(s, &end, 10);
++    if (end == s || *end != '\0') {
++        return def;
++    }
++    const long clamped = (std::max)(static_cast<long>(lo), (std::min)(x, static_cast<long>(hi)));
++    return static_cast<int32_t>(clamped);
++}
++
++inline float bevy_parse_f32(const char * s, float def, float lo, float hi) {
++    if (s == nullptr || *s == '\0') {
++        return def;
++    }
++    char * end = nullptr;
++    const float x = std::strtof(s, &end);
++    if (end == s || *end != '\0' || !std::isfinite(x)) {
++        return def;
++    }
++    return bevy_clamp_f32(x, lo, hi);
++}
++
++} // namespace detail
++
++struct BevyWaveConfig {
++    bool    enabled             = false; // CHONK_BEVY_WAVES=0 (default OFF)
++    int32_t min_rows            = 2;     // CHONK_BEVY_MIN_ROWS in [2, 64]
++    int32_t max_rows            = 32;    // CHONK_BEVY_MAX_ROWS in [min_rows, 64]
++    float   kill_min_ready_frac = 0.10f; // CHONK_BEVY_KILL_MIN_READY in [0.0, 1.0]
++    int32_t kill_window         = 64;    // CHONK_BEVY_KILL_WINDOW in [1, 256]
++    bool    lookahead           = false; // CHONK_BEVY_LOOKAHEAD=0 (default OFF)
++
++    void normalize() {
++        min_rows = detail::bevy_clamp_i32(min_rows, 2, 64);
++        max_rows = detail::bevy_clamp_i32(max_rows, min_rows, 64);
++        kill_min_ready_frac = std::isfinite(kill_min_ready_frac)
++            ? detail::bevy_clamp_f32(kill_min_ready_frac, 0.0f, 1.0f)
++            : 0.10f;
++        kill_window = detail::bevy_clamp_i32(kill_window, 1, 256);
++    }
++
++    BevyWaveConfig sanitized() const {
++        BevyWaveConfig out = *this;
++        out.normalize();
++        return out;
++    }
++
++    // Stack-only env probe: returns default BevyWaveConfig{} immediately when
++    // CHONK_BEVY_WAVES is unset or != "1" (zero heap allocations, zero secondary env reads).
++    static BevyWaveConfig from_env() {
++        BevyWaveConfig cfg;
++        char buf[64];
++        if (!detail::bevy_read_env_small("CHONK_BEVY_WAVES", buf, sizeof(buf))) {
++            return cfg;
++        }
++        if (std::strcmp(buf, "1") != 0) {
++            return cfg;
++        }
++
++        cfg.enabled = true;
++
++        if (detail::bevy_read_env_small("CHONK_BEVY_MIN_ROWS", buf, sizeof(buf))) {
++            cfg.min_rows = detail::bevy_parse_i32(buf, 2, 2, 64);
++        }
++        if (detail::bevy_read_env_small("CHONK_BEVY_MAX_ROWS", buf, sizeof(buf))) {
++            cfg.max_rows = detail::bevy_parse_i32(buf, 32, cfg.min_rows, 64);
++        }
++        if (detail::bevy_read_env_small("CHONK_BEVY_KILL_MIN_READY", buf, sizeof(buf))) {
++            cfg.kill_min_ready_frac = detail::bevy_parse_f32(buf, 0.10f, 0.0f, 1.0f);
++        }
++        if (detail::bevy_read_env_small("CHONK_BEVY_KILL_WINDOW", buf, sizeof(buf))) {
++            cfg.kill_window = detail::bevy_parse_i32(buf, 64, 1, 256);
++        }
++        if (detail::bevy_read_env_small("CHONK_BEVY_LOOKAHEAD", buf, sizeof(buf))) {
++            cfg.lookahead = (std::strcmp(buf, "1") == 0);
++        }
++
++        cfg.normalize();
++        return cfg;
++    }
++};
++
++struct BevyEligibilityInput {
++    bool    in_graph       = false;
++    bool    has_layer_bias = false;
++    bool    has_lora       = false;
++    bool    has_route_bias = false;
++    bool    has_cold_tail  = false;
++    bool    has_psr        = false;
++    bool    has_cb_eval    = false;
++    float   cpu_share      = 0.0f;
++    int32_t rows           = 0;
++    int32_t graph_limit    = 32;
++
++    static bool is_eligible(const BevyWaveConfig & cfg, const BevyEligibilityInput & in) {
++        if (!cfg.enabled) {
++            return false;
++        }
++        const int32_t min_r = detail::bevy_clamp_i32(cfg.min_rows, 2, 64);
++        const int32_t max_r = detail::bevy_clamp_i32(cfg.max_rows, min_r, 64);
++        if (in.graph_limit < min_r) {
++            return false;
++        }
++        const int32_t upper = (std::min)(max_r, in.graph_limit);
++        return in.in_graph &&
++               !in.has_layer_bias &&
++               !in.has_lora &&
++               !in.has_route_bias &&
++               !in.has_cold_tail &&
++               !in.has_psr &&
++               !in.has_cb_eval &&
++               in.cpu_share == 0.0f &&
++               in.rows >= min_r &&
++               in.rows <= upper;
++    }
++};
++
++struct BevyWavePlanes {
++    int32_t              n_tokens = 0;
++    int32_t              k        = 0;
++    int32_t              n_ready  = 0;
++    int32_t              n_wait   = 0;
++    std::vector<uint8_t> row_is_ready; // [n_tokens], 1 iff every active slot in row is resident with 0 misses
++    std::vector<int32_t> wave_a_slots; // [n_tokens * k], ready rows keep resident slot IDs, wait rows masked to -1
++    std::vector<int32_t> wave_b_slots; // [n_tokens * k], wait rows keep merged hit/miss slot IDs, ready rows masked to -1
++
++    float ready_fraction() const {
++        return n_tokens > 0 ? static_cast<float>(n_ready) / static_cast<float>(n_tokens) : 0.0f;
++    }
++};
++
++struct BevyWaveClassifier {
++    static BevyWavePlanes partition(
++            const int32_t * hit_slots,
++            const int32_t * miss_slots,
++            int32_t         n_tokens,
++            int32_t         k) {
++        BevyWavePlanes out;
++        if (hit_slots == nullptr || miss_slots == nullptr || n_tokens <= 0 || k <= 0) {
++            return out;
++        }
++
++        const size_t n_tok_u = static_cast<size_t>(n_tokens);
++        const size_t k_u     = static_cast<size_t>(k);
++        if (n_tok_u > (std::numeric_limits<size_t>::max)() / k_u) {
++            return out;
++        }
++        const size_t total = n_tok_u * k_u;
++
++        out.n_tokens = n_tokens;
++        out.k        = k;
++        out.n_ready  = 0;
++        out.n_wait   = 0;
++        out.row_is_ready.assign(n_tok_u, uint8_t{ 0u });
++        out.wave_a_slots.assign(total, int32_t{ -1 });
++        out.wave_b_slots.assign(total, int32_t{ -1 });
++
++        for (size_t r = 0u; r < n_tok_u; ++r) {
++            const size_t row_base = r * k_u;
++            bool has_hit  = false;
++            bool has_miss = false;
++
++            for (size_t j = 0u; j < k_u; ++j) {
++                const int32_t h = hit_slots[row_base + j];
++                const int32_t m = miss_slots[row_base + j];
++                // Disjoint-plane invariant: a single (row, slot) cannot be both a hit and a miss.
++                if (h >= 0 && m >= 0) {
++                    return BevyWavePlanes{};
++                }
++                if (h >= 0) {
++                    has_hit = true;
++                }
++                if (m >= 0) {
++                    has_miss = true;
++                }
++            }
++
++            if (!has_miss && has_hit) {
++                out.row_is_ready[r] = uint8_t{ 1u };
++                ++out.n_ready;
++                for (size_t j = 0u; j < k_u; ++j) {
++                    const int32_t h = hit_slots[row_base + j];
++                    out.wave_a_slots[row_base + j] = (h >= 0) ? h : -1;
++                    out.wave_b_slots[row_base + j] = -1;
++                }
++            } else if (has_miss) {
++                out.row_is_ready[r] = uint8_t{ 0u };
++                ++out.n_wait;
++                for (size_t j = 0u; j < k_u; ++j) {
++                    const int32_t h = hit_slots[row_base + j];
++                    const int32_t m = miss_slots[row_base + j];
++                    const int32_t merged = (h >= 0) ? h : ((m >= 0) ? m : -1);
++                    out.wave_a_slots[row_base + j] = -1;
++                    out.wave_b_slots[row_base + j] = merged;
++                }
++            } else {
++                // Fully masked/padded row: all hit < 0 and all miss < 0.
++                out.row_is_ready[r] = uint8_t{ 0u };
++            }
++        }
++
++        return out;
++    }
++
++    static bool verify_exact_equivalence(
++            const BevyWavePlanes & p,
++            const int32_t *        hit_slots,
++            const int32_t *        miss_slots) {
++        if (p.n_tokens <= 0 || p.k <= 0) {
++            return p.n_tokens == 0 &&
++                   p.k == 0 &&
++                   p.n_ready == 0 &&
++                   p.n_wait == 0 &&
++                   p.row_is_ready.empty() &&
++                   p.wave_a_slots.empty() &&
++                   p.wave_b_slots.empty();
++        }
++        if (hit_slots == nullptr || miss_slots == nullptr) {
++            return false;
++        }
++
++        const size_t n_tok_u = static_cast<size_t>(p.n_tokens);
++        const size_t k_u     = static_cast<size_t>(p.k);
++        if (n_tok_u > (std::numeric_limits<size_t>::max)() / k_u) {
++            return false;
++        }
++        const size_t total = n_tok_u * k_u;
++
++        if (p.row_is_ready.size() != n_tok_u ||
++            p.wave_a_slots.size() != total ||
++            p.wave_b_slots.size() != total) {
++            return false;
++        }
++        if (p.n_ready < 0 || p.n_wait < 0 ||
++            static_cast<int64_t>(p.n_ready) + static_cast<int64_t>(p.n_wait) > static_cast<int64_t>(p.n_tokens)) {
++            return false;
++        }
++
++        int32_t counted_ready = 0;
++        int32_t counted_wait  = 0;
++
++        for (size_t r = 0u; r < n_tok_u; ++r) {
++            const size_t row_base = r * k_u;
++            bool has_hit  = false;
++            bool has_miss = false;
++
++            for (size_t j = 0u; j < k_u; ++j) {
++                const int32_t h = hit_slots[row_base + j];
++                const int32_t m = miss_slots[row_base + j];
++                if (h >= 0 && m >= 0) {
++                    return false;
++                }
++                if (h >= 0) {
++                    has_hit = true;
++                }
++                if (m >= 0) {
++                    has_miss = true;
++                }
++            }
++
++            const bool expected_ready = (!has_miss && has_hit);
++            const uint8_t flag = p.row_is_ready[r];
++            if (flag != (expected_ready ? uint8_t{ 1u } : uint8_t{ 0u })) {
++                return false;
++            }
++            if (expected_ready) {
++                ++counted_ready;
++            } else if (has_miss) {
++                ++counted_wait;
++            }
++
++            for (size_t j = 0u; j < k_u; ++j) {
++                const int32_t h      = hit_slots[row_base + j];
++                const int32_t m      = miss_slots[row_base + j];
++                const int32_t merged = (h >= 0) ? h : ((m >= 0) ? m : -1);
++                const int32_t a      = p.wave_a_slots[row_base + j];
++                const int32_t b      = p.wave_b_slots[row_base + j];
++
++                // Strict disjointness: at most one wave carries an active slot.
++                if (a >= 0 && b >= 0) {
++                    return false;
++                }
++                // Masked entries must be canonical -1.
++                if (a < 0 && a != -1) {
++                    return false;
++                }
++                if (b < 0 && b != -1) {
++                    return false;
++                }
++                // Row-level wave ownership.
++                if (expected_ready) {
++                    if (b >= 0) {
++                        return false;
++                    }
++                } else {
++                    if (a >= 0) {
++                        return false;
++                    }
++                }
++                // Exact reconstruction of the merged slot.
++                const int32_t recon = (a >= 0) ? a : ((b >= 0) ? b : -1);
++                if (recon != merged) {
++                    return false;
++                }
++            }
++        }
++
++        return counted_ready == p.n_ready && counted_wait == p.n_wait;
++    }
++};
++
++class BevyKillSwitch {
++public:
++    static constexpr int32_t kMaxWindow = 256;
++
++    explicit BevyKillSwitch(BevyWaveConfig config = {}) : cfg(config) {
++        cfg.normalize();
++    }
++
++    bool active() const {
++        return cfg.enabled && !latched_off;
++    }
++
++    bool is_latched_off() const {
++        return latched_off;
++    }
++
++    const BevyWaveConfig & config() const {
++        return cfg;
++    }
++
++    int32_t window_filled() const {
++        return filled;
++    }
++
++    uint64_t observations() const {
++        return total_observations;
++    }
++
++    float last_ready_fraction() const {
++        return last_frac;
++    }
++
++    float rolling_mean_ready_fraction() const {
++        return mean_frac;
++    }
++
++    void reset() {
++        latched_off        = false;
++        next               = 0;
++        filled             = 0;
++        total_observations = 0u;
++        last_frac          = 0.0f;
++        mean_frac          = 0.0f;
++        window.fill(0.0f);
++    }
++
++    // No-op returning false when !active().
++    // Rejects non-finite, < 0, or > 1 by latching OFF (fail-closed).
++    // Once filled == cfg.kill_window and rolling mean < cfg.kill_min_ready_frac,
++    // latches OFF permanently until reset().
++    bool observe_ready_fraction(float ready_frac) {
++        if (!active()) {
++            return false;
++        }
++        ++total_observations;
++        last_frac = ready_frac;
++        if (!std::isfinite(ready_frac) || ready_frac < 0.0f || ready_frac > 1.0f) {
++            latched_off = true;
++            return false;
++        }
++        window[static_cast<size_t>(next)] = ready_frac;
++        next = (next + 1) % cfg.kill_window;
++        filled = (std::min)(filled + 1, cfg.kill_window);
++
++        double sum = 0.0;
++        for (int32_t i = 0; i < filled; ++i) {
++            sum += static_cast<double>(window[static_cast<size_t>(i)]);
++        }
++        mean_frac = static_cast<float>(sum / static_cast<double>(filled));
++
++        if (filled == cfg.kill_window && mean_frac < cfg.kill_min_ready_frac) {
++            latched_off = true;
++            return false;
++        }
++        return true;
++    }
++
++private:
++    BevyWaveConfig                cfg;
++    bool                          latched_off        = false;
++    int32_t                       next               = 0;
++    int32_t                       filled             = 0;
++    uint64_t                      total_observations = 0u;
++    float                         last_frac          = 0.0f;
++    float                         mean_frac          = 0.0f;
++    std::array<float, kMaxWindow> window{};
++};
++
++} // namespace chonk
 diff --git a/src/chonk/chonk-a03-avx512.cpp b/src/chonk/chonk-a03-avx512.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..810bb43eab3ac0f17bdce01cba5300d10bc3e37e
@@ -54775,6 +55244,220 @@ index 0000000000000000000000000000000000000000..13a954ad81087ecf91d87f54fcfb7348
 +            tok_ptr, tap.pre_weighted);
 +    }
 +}
++
++} // namespace chonk
+diff --git a/src/chonk/rivet-selfspec.h b/src/chonk/rivet-selfspec.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d39335e47298e50e787f0ac8b5affb2af160580a
+--- /dev/null
++++ b/src/chonk/rivet-selfspec.h
+@@ -0,0 +1,208 @@
++#pragma once
++
++// RIVET only filters draft routes. The verifier must use the original exact route.
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <limits>
++
++namespace chonk {
++
++struct RivetConfig {
++    bool    enabled            = false;
++    int32_t k_draft            = 3;
++    float   min_k_ratio        = 0.50f;
++    float   min_kept_mass      = 0.25f;
++    float   min_accept_rate    = 0.25f;
++    int32_t accept_window      = 32;
++    bool    auto_pause_on_cold = true;
++
++    static RivetConfig from_env() {
++#ifdef _MSC_VER
++        char buf[64];
++        auto read = [&](const char * name) -> const char * {
++            size_t len = 0;
++            return getenv_s(&len, buf, sizeof(buf), name) == 0 && len > 1 ? buf : nullptr;
++        };
++#else
++        auto read = [](const char * name) { return std::getenv(name); };
++#endif
++        const char * enabled = read("CHONK_RIVET_SELFSPEC");
++        if (!enabled || enabled[0] != '1' || enabled[1] != '\0') {
++            return {};
++        }
++
++        auto integer = [&](const char * name, int32_t fallback, long lo, long hi) {
++            const char * s = read(name);
++            if (!s) {
++                return fallback;
++            }
++            char * end = nullptr;
++            const long value = std::strtol(s, &end, 10);
++            return end != s && !*end ? static_cast<int32_t>(std::clamp(value, lo, hi)) : fallback;
++        };
++        auto fraction = [&](const char * name, float fallback) {
++            const char * s = read(name);
++            if (!s) {
++                return fallback;
++            }
++            char * end = nullptr;
++            const float value = std::strtof(s, &end);
++            return end != s && !*end && std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : fallback;
++        };
++
++        RivetConfig cfg;
++        cfg.enabled            = true;
++        cfg.k_draft            = integer("CHONK_RIVET_K_DRAFT", cfg.k_draft, 1, 8);
++        cfg.min_k_ratio        = fraction("CHONK_RIVET_MIN_K_RATIO", cfg.min_k_ratio);
++        cfg.min_kept_mass      = fraction("CHONK_RIVET_MIN_KEPT_MASS", cfg.min_kept_mass);
++        cfg.min_accept_rate    = fraction("CHONK_RIVET_MIN_ACCEPT", cfg.min_accept_rate);
++        cfg.accept_window      = integer("CHONK_RIVET_ACCEPT_WINDOW", cfg.accept_window, 1, 128);
++        cfg.auto_pause_on_cold = integer("CHONK_RIVET_AUTO_PAUSE", 1, 0, 1) != 0;
++        return cfg;
++    }
++};
++
++struct RivetPassContext {
++    bool is_draft_pass     = false;
++    bool is_verify_pass    = false;
++    bool psr_active        = false;
++    bool route_bias_active = false;
++    bool cold_tail_active  = false;
++    bool cache_active      = false;
++
++    static bool allow_resident_draft(const RivetConfig & cfg, const RivetPassContext & ctx) {
++        return cfg.enabled && ctx.cache_active && ctx.is_draft_pass && !ctx.is_verify_pass &&
++               !ctx.psr_active && !ctx.route_bias_active && !ctx.cold_tail_active;
++    }
++};
++
++struct RivetMaskResult {
++    int32_t kept_count     = 0;
++    int32_t dropped_count  = 0;
++    bool    min_k_met      = false;
++    bool    fallback_empty = false;
++    float   kept_mass_frac = 0.0f;
++};
++
++struct RivetResidentMask {
++    // Call only after allow_resident_draft. Keep misses masked even when the draft is abandoned.
++    static RivetMaskResult apply(const int32_t * expert_ids, const float * weights, const uint8_t * is_resident,
++                                 int32_t k, const RivetConfig & cfg, int32_t * out_ids, float * out_weights) {
++        RivetMaskResult result;
++        if (k <= 0 || !expert_ids || !weights || !is_resident || !out_ids || !out_weights) {
++            result.fallback_empty = true;
++            return result;
++        }
++
++        double total = 0.0;
++        double kept = 0.0;
++        for (int32_t j = 0; j < k; ++j) {
++            const float w = std::isfinite(weights[j]) && weights[j] > 0 ? weights[j] : 0.0f;
++            total += w;
++            if (is_resident[j]) {
++                ++result.kept_count;
++                kept += w;
++                out_ids[j] = expert_ids[j];
++                out_weights[j] = w;
++            } else {
++                ++result.dropped_count;
++                out_ids[j] = -1;
++                out_weights[j] = 0.0f;
++            }
++        }
++
++        const float min_k_ratio = std::isfinite(cfg.min_k_ratio) ? std::clamp(cfg.min_k_ratio, 0.0f, 1.0f) : 1.0f;
++        const float min_kept_mass = std::isfinite(cfg.min_kept_mass) ? std::clamp(cfg.min_kept_mass, 0.0f, 1.0f) : 1.0f;
++        const double target = std::floor(static_cast<double>(k) * static_cast<double>(min_k_ratio));
++        const double min_k = (std::min)(static_cast<double>(k), (std::max)(2.0, target));
++        result.min_k_met = result.kept_count >= min_k;
++        // Zero resident mass also covers empty routes and a zero original sum.
++        if (kept == 0.0) {
++            result.fallback_empty = true;
++            return result;
++        }
++
++        result.kept_mass_frac = static_cast<float>(kept / total);
++        result.fallback_empty = !(result.kept_mass_frac >= min_kept_mass);
++        const double scale = total / kept;
++        for (int32_t j = 0; j < k; ++j) {
++            const double scaled = out_weights[j] * scale;
++            if (scaled > (std::numeric_limits<float>::max)()) {
++                // The requested mass cannot be represented by this float route.
++                std::fill_n(out_weights, k, 0.0f);
++                result.fallback_empty = true;
++                break;
++            }
++            out_weights[j] = static_cast<float>(scaled);
++        }
++        return result;
++    }
++};
++
++class RivetController {
++public:
++    explicit RivetController(RivetConfig cfg = {}) : cfg_(cfg) {
++        cfg_.k_draft = std::clamp<int32_t>(cfg.k_draft, 1, 8);
++        cfg_.accept_window = std::clamp<int32_t>(cfg.accept_window, 1, 128);
++        cfg_.min_k_ratio = std::isfinite(cfg.min_k_ratio) ? std::clamp(cfg.min_k_ratio, 0.0f, 1.0f) : 1.0f;
++        cfg_.min_kept_mass = std::isfinite(cfg.min_kept_mass) ? std::clamp(cfg.min_kept_mass, 0.0f, 1.0f) : 1.0f;
++        cfg_.min_accept_rate = std::isfinite(cfg.min_accept_rate) ? std::clamp(cfg.min_accept_rate, 0.0f, 1.0f) : 1.0f;
++        reset();
++    }
++
++    bool active() const { return cfg_.enabled && !paused_; }
++    int32_t recommended_draft_len() const { return active() ? cur_k_ : 0; }
++
++    // Return whether another draft may run. Invalid observations latch the pause until reset.
++    bool observe_round(int32_t drafted, int32_t accepted, float avg_kept_mass_frac) {
++        if (!active()) {
++            return false;
++        }
++        if (drafted <= 0 || accepted < 0 || accepted > drafted ||
++                !(avg_kept_mass_frac >= 0.0f && avg_kept_mass_frac <= 1.0f)) {
++            paused_ = true;
++            return false;
++        }
++
++        rates_[next_] = static_cast<double>(accepted) / static_cast<double>(drafted);
++        next_ = (next_ + 1) % cfg_.accept_window;
++        filled_ = (std::min)(filled_ + 1, cfg_.accept_window);
++        if (filled_ == cfg_.accept_window) {
++            double sum = 0.0;
++            for (int32_t i = 0; i < filled_; ++i) {
++                sum += rates_[i];
++            }
++            const double mean = sum / static_cast<double>(filled_);
++            if (cfg_.auto_pause_on_cold &&
++                    (mean < static_cast<double>(cfg_.min_accept_rate) || avg_kept_mass_frac < cfg_.min_kept_mass)) {
++                paused_ = true;
++            } else if (mean >= 0.70) {
++                cur_k_ = (std::min)(cfg_.k_draft, cur_k_ + 1);
++            } else if (mean < 0.40) {
++                cur_k_ = (std::max)(1, cur_k_ - 1);
++            }
++        }
++        return active();
++    }
++
++    void reset() {
++        rates_.fill(0.0);
++        filled_ = next_ = 0;
++        cur_k_ = cfg_.k_draft;
++        paused_ = false;
++    }
++
++private:
++    RivetConfig cfg_;
++    std::array<double, 128> rates_;
++    int32_t next_;
++    int32_t filled_;
++    int32_t cur_k_;
++    bool paused_;
++};
 +
 +} // namespace chonk
 diff --git a/src/chonk/route-trace.cpp b/src/chonk/route-trace.cpp
@@ -78802,10 +79485,10 @@ index 0000000000000000000000000000000000000000..315306ba5dde80692ccd421cc5fa6424
 +endif()
 diff --git a/tests/chonk/CMakeLists.txt b/tests/chonk/CMakeLists.txt
 new file mode 100644
-index 0000000000000000000000000000000000000000..d74c8f439bb12301b0e40aacbf0ef278214b35e7
+index 0000000000000000000000000000000000000000..3be4b5309043151c33412dc668a462ea948b9a69
 --- /dev/null
 +++ b/tests/chonk/CMakeLists.txt
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,377 @@
 +# All chonk tests. tests/CMakeLists.txt only has the add_subdirectory line, so a lane of v3.0 adds its tests in a new
 +# file here, 2a.cmake to 2e.cmake and 3a.cmake, and changes nothing else.
 +# The functions llama_build, llama_test and llama_build_and_test come from ../CMakeLists.txt.
@@ -79173,6 +79856,16 @@ index 0000000000000000000000000000000000000000..d74c8f439bb12301b0e40aacbf0ef278
 +llama_build_and_test(test-chonk-loop-exit.cpp LABEL main)
 +target_include_directories(test-chonk-loop-exit PRIVATE ${PROJECT_SOURCE_DIR}/src)
 +set_tests_properties(test-chonk-loop-exit PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
++
++# Wave A3 Bevy: graph-static ready/wait MoE micro-wave classifier & kill switch (CPU only)
++llama_build_and_test(test-chonk-bevy-wave.cpp LABEL main)
++target_include_directories(test-chonk-bevy-wave PRIVATE ${PROJECT_SOURCE_DIR}/src)
++set_tests_properties(test-chonk-bevy-wave PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
++
++# Wave A4 RIVET / Chonk-SelfSpec: lossless cache-only self-speculation policy & controller (CPU only)
++llama_build_and_test(test-chonk-rivet-selfspec.cpp LABEL main)
++target_include_directories(test-chonk-rivet-selfspec PRIVATE ${PROJECT_SOURCE_DIR}/src)
++set_tests_properties(test-chonk-rivet-selfspec PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
 diff --git a/tests/chonk/chat-parity.h b/tests/chonk/chat-parity.h
 new file mode 100644
 index 0000000000000000000000000000000000000000..25ea84262bde8bbb32f233a494ad98fc413ca270
@@ -80967,6 +81660,724 @@ index 0000000000000000000000000000000000000000..e00661ee1a0050e6b0e153ff090dcc02
 +    test_cases.emplace_back(new test_gated_delta_product(GGML_TYPE_BF16, 24, 512, 1, false));
 +
 +    return test_cases;
++}
+diff --git a/tests/chonk/test-chonk-bevy-wave.cpp b/tests/chonk/test-chonk-bevy-wave.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3247f589e139bfd362c221ea320b1c64d507aad
+--- /dev/null
++++ b/tests/chonk/test-chonk-bevy-wave.cpp
+@@ -0,0 +1,712 @@
++// Wave A3: Bevy (arXiv:2611.04794, wave_a3_a4_design.md section 1.2)
++// Standalone C++17 CPU unit tests for Graph-Static Ready/Wait MoE Micro-Wave Policy.
++//
++// Covers:
++// 1. Default-OFF zero-alloc from_env() (even with secondary env vars set while CHONK_BEVY_WAVES=0)
++//    + enabled env parsing and safety clamping.
++// 2. Every eligibility fail-closed condition (enabled, in_graph, has_layer_bias, has_lora,
++//    has_route_bias, has_cold_tail, has_psr, has_cb_eval, cpu_share, rows, graph_limit).
++// 3. Exact ready/wait partitioning across mixed -np 4 / -np 8 batches, all-ready, all-wait,
++//    and padded rows, verifying verify_exact_equivalence() and 0.0f exact float sum equality
++//    (wave_a_sum + wave_b_sum == exact_sum).
++// 4. BevyKillSwitch rolling window < 10% auto-latch-off, NaN/<0/>1 fail-closed latch,
++//    reset() recovery, and no-op when disabled.
++
++#include "chonk/bevy-wave.h"
++
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <limits>
++#include <vector>
++
++using namespace chonk;
++
++namespace {
++
++int g_checks = 0;
++
++void check_fail(const char * expr, const char * file, int line) {
++    std::fprintf(stderr, "FAIL: %s (%s:%d)\n", expr, file, line);
++    std::exit(1);
++}
++
++#define CHECK(cond) do { ++g_checks; if (!(cond)) { check_fail(#cond, __FILE__, __LINE__); } } while (0)
++
++void set_env_var(const char * name, const char * val) {
++#ifdef _MSC_VER
++    _putenv_s(name, val ? val : "");
++#else
++    if (val && *val) {
++        setenv(name, val, 1);
++    } else {
++        unsetenv(name);
++    }
++#endif
++}
++
++void clear_bevy_env() {
++    set_env_var("CHONK_BEVY_WAVES", nullptr);
++    set_env_var("CHONK_BEVY_MIN_ROWS", nullptr);
++    set_env_var("CHONK_BEVY_MAX_ROWS", nullptr);
++    set_env_var("CHONK_BEVY_KILL_MIN_READY", nullptr);
++    set_env_var("CHONK_BEVY_KILL_WINDOW", nullptr);
++    set_env_var("CHONK_BEVY_LOOKAHEAD", nullptr);
++}
++
++void test_default_off_zero_alloc_and_env() {
++    clear_bevy_env();
++
++    // Unset -> default OFF config.
++    const BevyWaveConfig def = BevyWaveConfig::from_env();
++    CHECK(!def.enabled);
++    CHECK(def.min_rows == 2);
++    CHECK(def.max_rows == 32);
++    CHECK(std::fabs(def.kill_min_ready_frac - 0.10f) < 1e-6f);
++    CHECK(def.kill_window == 64);
++    CHECK(!def.lookahead);
++
++    // Secondary env vars set while CHONK_BEVY_WAVES=0 -> must return default immediately
++    // without parsing secondary env vars.
++    set_env_var("CHONK_BEVY_WAVES", "0");
++    set_env_var("CHONK_BEVY_MIN_ROWS", "8");
++    set_env_var("CHONK_BEVY_MAX_ROWS", "16");
++    set_env_var("CHONK_BEVY_KILL_MIN_READY", "0.25");
++    set_env_var("CHONK_BEVY_KILL_WINDOW", "12");
++    set_env_var("CHONK_BEVY_LOOKAHEAD", "1");
++
++    const BevyWaveConfig off_cfg = BevyWaveConfig::from_env();
++    CHECK(!off_cfg.enabled);
++    CHECK(off_cfg.min_rows == 2);
++    CHECK(off_cfg.max_rows == 32);
++    CHECK(std::fabs(off_cfg.kill_min_ready_frac - 0.10f) < 1e-6f);
++    CHECK(off_cfg.kill_window == 64);
++    CHECK(!off_cfg.lookahead);
++
++    // Non-"1" values also return default OFF immediately.
++    const char * non_one_vals[] = { "", "2", "true", "yes", "on" };
++    for (size_t i = 0u; i < sizeof(non_one_vals) / sizeof(non_one_vals[0]); ++i) {
++        set_env_var("CHONK_BEVY_WAVES", non_one_vals[i]);
++        const BevyWaveConfig c = BevyWaveConfig::from_env();
++        CHECK(!c.enabled);
++        CHECK(c.min_rows == 2);
++        CHECK(c.max_rows == 32);
++        CHECK(c.kill_window == 64);
++        CHECK(!c.lookahead);
++    }
++
++    // Enabled env round-trip.
++    set_env_var("CHONK_BEVY_WAVES", "1");
++    const BevyWaveConfig on_cfg = BevyWaveConfig::from_env();
++    CHECK(on_cfg.enabled);
++    CHECK(on_cfg.min_rows == 8);
++    CHECK(on_cfg.max_rows == 16);
++    CHECK(std::fabs(on_cfg.kill_min_ready_frac - 0.25f) < 1e-6f);
++    CHECK(on_cfg.kill_window == 12);
++    CHECK(on_cfg.lookahead);
++
++    // Lower-bound clamping + max_rows >= min_rows invariant.
++    set_env_var("CHONK_BEVY_MIN_ROWS", "1");          // clamped to 2
++    set_env_var("CHONK_BEVY_MAX_ROWS", "1");          // clamped to min_rows (2)
++    set_env_var("CHONK_BEVY_KILL_MIN_READY", "-0.5"); // clamped to 0.0
++    set_env_var("CHONK_BEVY_KILL_WINDOW", "0");       // clamped to 1
++    set_env_var("CHONK_BEVY_LOOKAHEAD", "0");
++    const BevyWaveConfig lo_cfg = BevyWaveConfig::from_env();
++    CHECK(lo_cfg.enabled);
++    CHECK(lo_cfg.min_rows == 2);
++    CHECK(lo_cfg.max_rows == 2);
++    CHECK(lo_cfg.kill_min_ready_frac == 0.0f);
++    CHECK(lo_cfg.kill_window == 1);
++    CHECK(!lo_cfg.lookahead);
++
++    // Upper-bound clamping.
++    set_env_var("CHONK_BEVY_MIN_ROWS", "999");        // clamped to 64
++    set_env_var("CHONK_BEVY_MAX_ROWS", "1000");       // clamped to 64
++    set_env_var("CHONK_BEVY_KILL_MIN_READY", "2.5");  // clamped to 1.0
++    set_env_var("CHONK_BEVY_KILL_WINDOW", "999");     // clamped to 256
++    const BevyWaveConfig hi_cfg = BevyWaveConfig::from_env();
++    CHECK(hi_cfg.enabled);
++    CHECK(hi_cfg.min_rows == 64);
++    CHECK(hi_cfg.max_rows == 64);
++    CHECK(hi_cfg.kill_min_ready_frac == 1.0f);
++    CHECK(hi_cfg.kill_window == 256);
++
++    // min_rows > default max_rows with max_rows unset still enforces max_rows >= min_rows.
++    clear_bevy_env();
++    set_env_var("CHONK_BEVY_WAVES", "1");
++    set_env_var("CHONK_BEVY_MIN_ROWS", "48");
++    const BevyWaveConfig raised_cfg = BevyWaveConfig::from_env();
++    CHECK(raised_cfg.enabled);
++    CHECK(raised_cfg.min_rows == 48);
++    CHECK(raised_cfg.max_rows == 48);
++
++    // Invalid numeric strings fall back to defaults cleanly.
++    set_env_var("CHONK_BEVY_MIN_ROWS", "abc");
++    set_env_var("CHONK_BEVY_MAX_ROWS", "16xyz");
++    set_env_var("CHONK_BEVY_KILL_MIN_READY", "nan");
++    set_env_var("CHONK_BEVY_KILL_WINDOW", "nope");
++    const BevyWaveConfig fallback_cfg = BevyWaveConfig::from_env();
++    CHECK(fallback_cfg.enabled);
++    CHECK(fallback_cfg.min_rows == 2);
++    CHECK(fallback_cfg.max_rows == 32);
++    CHECK(std::fabs(fallback_cfg.kill_min_ready_frac - 0.10f) < 1e-6f);
++    CHECK(fallback_cfg.kill_window == 64);
++
++    clear_bevy_env();
++    std::printf("test_default_off_zero_alloc_and_env: OK\n");
++}
++
++void test_eligibility_fail_closed() {
++    BevyWaveConfig cfg;
++    cfg.enabled  = true;
++    cfg.min_rows = 2;
++    cfg.max_rows = 32;
++
++    BevyEligibilityInput base;
++    base.in_graph       = true;
++    base.has_layer_bias = false;
++    base.has_lora       = false;
++    base.has_route_bias = false;
++    base.has_cold_tail  = false;
++    base.has_psr        = false;
++    base.has_cb_eval    = false;
++    base.cpu_share      = 0.0f;
++    base.rows           = 4;
++    base.graph_limit    = 32;
++
++    CHECK(BevyEligibilityInput::is_eligible(cfg, base));
++
++    // Boundary rows: min_rows and min(max_rows, graph_limit).
++    {
++        BevyEligibilityInput b = base;
++        b.rows = 2;
++        CHECK(BevyEligibilityInput::is_eligible(cfg, b));
++        b.rows = 32;
++        CHECK(BevyEligibilityInput::is_eligible(cfg, b));
++        b.graph_limit = 8;
++        b.rows = 8;
++        CHECK(BevyEligibilityInput::is_eligible(cfg, b));
++    }
++
++    // Disabled config fails closed.
++    {
++        BevyWaveConfig off = cfg;
++        off.enabled = false;
++        CHECK(!BevyEligibilityInput::is_eligible(off, base));
++    }
++
++    // in_graph = false
++    {
++        BevyEligibilityInput x = base;
++        x.in_graph = false;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // has_layer_bias = true
++    {
++        BevyEligibilityInput x = base;
++        x.has_layer_bias = true;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // has_lora = true
++    {
++        BevyEligibilityInput x = base;
++        x.has_lora = true;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // has_route_bias = true
++    {
++        BevyEligibilityInput x = base;
++        x.has_route_bias = true;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // has_cold_tail = true
++    {
++        BevyEligibilityInput x = base;
++        x.has_cold_tail = true;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // has_psr = true
++    {
++        BevyEligibilityInput x = base;
++        x.has_psr = true;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // has_cb_eval = true
++    {
++        BevyEligibilityInput x = base;
++        x.has_cb_eval = true;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // cpu_share > 0, < 0, NaN
++    {
++        BevyEligibilityInput x = base;
++        x.cpu_share = 0.01f;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++        x.cpu_share = -0.01f;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++        x.cpu_share = std::numeric_limits<float>::quiet_NaN();
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // rows = 1 (below min_rows) and rows = 0
++    {
++        BevyEligibilityInput x = base;
++        x.rows = 1;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++        x.rows = 0;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // rows > graph_limit
++    {
++        BevyEligibilityInput x = base;
++        x.graph_limit = 8;
++        x.rows = 9;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    // rows > cfg.max_rows even when rows <= graph_limit
++    {
++        BevyWaveConfig narrow = cfg;
++        narrow.max_rows = 16;
++        BevyEligibilityInput x = base;
++        x.graph_limit = 32;
++        x.rows = 17;
++        CHECK(!BevyEligibilityInput::is_eligible(narrow, x));
++        x.rows = 16;
++        CHECK(BevyEligibilityInput::is_eligible(narrow, x));
++    }
++
++    // graph_limit < min_rows
++    {
++        BevyEligibilityInput x = base;
++        x.graph_limit = 1;
++        x.rows = 1;
++        CHECK(!BevyEligibilityInput::is_eligible(cfg, x));
++    }
++
++    std::printf("test_eligibility_fail_closed: OK\n");
++}
++
++void verify_partition_and_numerical_exactness(
++        const std::vector<int32_t> & hit_slots,
++        const std::vector<int32_t> & miss_slots,
++        int32_t                      n_tokens,
++        int32_t                      k,
++        int32_t                      expected_ready,
++        int32_t                      expected_wait) {
++    const BevyWavePlanes p = BevyWaveClassifier::partition(
++            hit_slots.data(), miss_slots.data(), n_tokens, k);
++
++    CHECK(p.n_tokens == n_tokens);
++    CHECK(p.k == k);
++    CHECK(p.n_ready == expected_ready);
++    CHECK(p.n_wait == expected_wait);
++    CHECK(BevyWaveClassifier::verify_exact_equivalence(p, hit_slots.data(), miss_slots.data()));
++
++    const float expected_frac = n_tokens > 0
++        ? static_cast<float>(expected_ready) / static_cast<float>(n_tokens)
++        : 0.0f;
++    CHECK(std::fabs(p.ready_fraction() - expected_frac) < 1e-6f);
++
++    // Build deterministic synthetic expert output bank [n_slots x D] and router weights [n_tokens x k].
++    constexpr int32_t kSlots = 128;
++    constexpr int32_t kDim   = 8;
++    std::vector<float> expert_out(static_cast<size_t>(kSlots * kDim), 0.0f);
++    for (int32_t s = 0; s < kSlots; ++s) {
++        for (int32_t d = 0; d < kDim; ++d) {
++            const float val = static_cast<float>((s * 17 + d * 31) % 97 - 48) * 0.03125f;
++            expert_out[static_cast<size_t>(s * kDim + d)] = val;
++        }
++    }
++
++    const size_t n_tok_u = static_cast<size_t>(n_tokens);
++    const size_t k_u     = static_cast<size_t>(k);
++
++    for (size_t r = 0u; r < n_tok_u; ++r) {
++        for (int32_t d = 0; d < kDim; ++d) {
++            float exact_sum  = 0.0f;
++            float wave_a_sum = 0.0f;
++            float wave_b_sum = 0.0f;
++
++            for (size_t j = 0u; j < k_u; ++j) {
++                const size_t idx = r * k_u + j;
++                const float w = 0.1f + 0.07f * static_cast<float>((r * 5u + j * 3u) % 11u);
++
++                const int32_t h      = hit_slots[idx];
++                const int32_t m      = miss_slots[idx];
++                const int32_t merged = (h >= 0) ? h : ((m >= 0) ? m : -1);
++                const int32_t sa     = p.wave_a_slots[idx];
++                const int32_t sb     = p.wave_b_slots[idx];
++
++                if (merged >= 0) {
++                    exact_sum += w * expert_out[static_cast<size_t>(merged * kDim + d)];
++                }
++                if (sa >= 0) {
++                    wave_a_sum += w * expert_out[static_cast<size_t>(sa * kDim + d)];
++                }
++                if (sb >= 0) {
++                    wave_b_sum += w * expert_out[static_cast<size_t>(sb * kDim + d)];
++                }
++            }
++
++            // Bit-exact 0.0f difference: each row executes completely in wave A or wave B.
++            const float diff = std::fabs((wave_a_sum + wave_b_sum) - exact_sum);
++            CHECK(diff == 0.0f);
++        }
++    }
++}
++
++void test_partition_and_numerical_equivalence() {
++    // 1. Mixed -np 4 batch (n_tokens = 4, k = 10): row 0 ready, rows 1..3 wait.
++    {
++        const int32_t n_tokens = 4;
++        const int32_t k        = 10;
++        std::vector<int32_t> hit(static_cast<size_t>(n_tokens * k), -1);
++        std::vector<int32_t> miss(static_cast<size_t>(n_tokens * k), -1);
++
++        // Row 0: all 10 experts resident -> ready.
++        for (int32_t j = 0; j < k; ++j) {
++            hit[static_cast<size_t>(0 * k + j)] = 10 + j;
++        }
++        // Row 1: 8 hits + 2 misses -> wait.
++        for (int32_t j = 0; j < k; ++j) {
++            if (j == 3 || j == 9) {
++                miss[static_cast<size_t>(1 * k + j)] = 40 + j;
++            } else {
++                hit[static_cast<size_t>(1 * k + j)] = 20 + j;
++            }
++        }
++        // Row 2: 9 hits + 1 miss -> wait.
++        for (int32_t j = 0; j < k; ++j) {
++            if (j == 0) {
++                miss[static_cast<size_t>(2 * k + j)] = 60;
++            } else {
++                hit[static_cast<size_t>(2 * k + j)] = 30 + j;
++            }
++        }
++        // Row 3: all 10 misses -> wait.
++        for (int32_t j = 0; j < k; ++j) {
++            miss[static_cast<size_t>(3 * k + j)] = 70 + j;
++        }
++
++        verify_partition_and_numerical_exactness(hit, miss, n_tokens, k, /*ready=*/1, /*wait=*/3);
++    }
++
++    // 2. Mixed -np 8 batch (n_tokens = 8, k = 8): rows {0, 3, 6} ready, 5 rows wait.
++    {
++        const int32_t n_tokens = 8;
++        const int32_t k        = 8;
++        std::vector<int32_t> hit(static_cast<size_t>(n_tokens * k), -1);
++        std::vector<int32_t> miss(static_cast<size_t>(n_tokens * k), -1);
++
++        for (int32_t r = 0; r < n_tokens; ++r) {
++            const bool make_ready = (r == 0 || r == 3 || r == 6);
++            for (int32_t j = 0; j < k; ++j) {
++                const size_t idx = static_cast<size_t>(r * k + j);
++                if (!make_ready && (j == (r % k))) {
++                    miss[idx] = (r * 11 + j) % 120;
++                } else {
++                    hit[idx] = (r * 7 + j * 3) % 120;
++                }
++            }
++        }
++
++        verify_partition_and_numerical_exactness(hit, miss, n_tokens, k, /*ready=*/3, /*wait=*/5);
++    }
++
++    // 3. All-ready batch (n_tokens = 4, k = 6).
++    {
++        const int32_t n_tokens = 4;
++        const int32_t k        = 6;
++        std::vector<int32_t> hit(static_cast<size_t>(n_tokens * k), -1);
++        std::vector<int32_t> miss(static_cast<size_t>(n_tokens * k), -1);
++        for (int32_t r = 0; r < n_tokens; ++r) {
++            for (int32_t j = 0; j < k; ++j) {
++                hit[static_cast<size_t>(r * k + j)] = r * k + j;
++            }
++        }
++        verify_partition_and_numerical_exactness(hit, miss, n_tokens, k, /*ready=*/4, /*wait=*/0);
++    }
++
++    // 4. All-wait batch (n_tokens = 4, k = 6).
++    {
++        const int32_t n_tokens = 4;
++        const int32_t k        = 6;
++        std::vector<int32_t> hit(static_cast<size_t>(n_tokens * k), -1);
++        std::vector<int32_t> miss(static_cast<size_t>(n_tokens * k), -1);
++        for (int32_t r = 0; r < n_tokens; ++r) {
++            for (int32_t j = 0; j < k; ++j) {
++                miss[static_cast<size_t>(r * k + j)] = 50 + r * k + j;
++            }
++        }
++        verify_partition_and_numerical_exactness(hit, miss, n_tokens, k, /*ready=*/0, /*wait=*/4);
++    }
++
++    // 5. Padded rows:
++    //    Row 0: full ready [1, 2, 3, 4]
++    //    Row 1: partially padded ready [5, 6, -1, -1]
++    //    Row 2: partially padded wait (hit [7, -1, -1, -1], miss [-1, 8, -1, -1])
++    //    Row 3: fully padded (all hit == -1, all miss == -1) -> neither ready nor wait
++    {
++        const int32_t n_tokens = 4;
++        const int32_t k        = 4;
++        const std::vector<int32_t> hit = {
++             1,  2,  3,  4,
++             5,  6, -1, -1,
++             7, -1, -1, -1,
++            -1, -1, -1, -1,
++        };
++        const std::vector<int32_t> miss = {
++            -1, -1, -1, -1,
++            -1, -1, -1, -1,
++            -1,  8, -1, -1,
++            -1, -1, -1, -1,
++        };
++        verify_partition_and_numerical_exactness(hit, miss, n_tokens, k, /*ready=*/2, /*wait=*/1);
++
++        const BevyWavePlanes p = BevyWaveClassifier::partition(hit.data(), miss.data(), n_tokens, k);
++        CHECK(p.row_is_ready[0] == uint8_t{ 1u });
++        CHECK(p.row_is_ready[1] == uint8_t{ 1u });
++        CHECK(p.row_is_ready[2] == uint8_t{ 0u });
++        CHECK(p.row_is_ready[3] == uint8_t{ 0u });
++        for (int32_t j = 0; j < k; ++j) {
++            CHECK(p.wave_a_slots[static_cast<size_t>(3 * k + j)] == -1);
++            CHECK(p.wave_b_slots[static_cast<size_t>(3 * k + j)] == -1);
++        }
++
++        // Negative verification checks: corrupted planes must be rejected.
++        {
++            BevyWavePlanes bad_overlap = p;
++            bad_overlap.wave_b_slots[0] = 1; // both wave_a[0] and wave_b[0] >= 0
++            CHECK(!BevyWaveClassifier::verify_exact_equivalence(bad_overlap, hit.data(), miss.data()));
++        }
++        {
++            BevyWavePlanes bad_val = p;
++            bad_val.wave_a_slots[0] = 99; // wrong slot ID
++            CHECK(!BevyWaveClassifier::verify_exact_equivalence(bad_val, hit.data(), miss.data()));
++        }
++        {
++            BevyWavePlanes bad_owner = p;
++            bad_owner.wave_a_slots[static_cast<size_t>(2 * k + 0)] = 7;
++            bad_owner.wave_b_slots[static_cast<size_t>(2 * k + 0)] = -1;
++            CHECK(!BevyWaveClassifier::verify_exact_equivalence(bad_owner, hit.data(), miss.data()));
++        }
++        {
++            BevyWavePlanes bad_count = p;
++            bad_count.n_ready = 1;
++            CHECK(!BevyWaveClassifier::verify_exact_equivalence(bad_count, hit.data(), miss.data()));
++        }
++        {
++            BevyWavePlanes bad_flag = p;
++            bad_flag.row_is_ready[3] = 1u;
++            CHECK(!BevyWaveClassifier::verify_exact_equivalence(bad_flag, hit.data(), miss.data()));
++        }
++    }
++
++    // 6. Empty / null inputs fail safely with zero allocations.
++    {
++        const BevyWavePlanes empty_null = BevyWaveClassifier::partition(nullptr, nullptr, 4, 4);
++        CHECK(empty_null.n_tokens == 0 && empty_null.k == 0);
++        CHECK(empty_null.ready_fraction() == 0.0f);
++        CHECK(BevyWaveClassifier::verify_exact_equivalence(empty_null, nullptr, nullptr));
++
++        const int32_t dummy[1] = { 0 };
++        const BevyWavePlanes empty_zero = BevyWaveClassifier::partition(dummy, dummy, 0, 4);
++        CHECK(empty_zero.n_tokens == 0 && empty_zero.k == 0);
++        CHECK(empty_zero.ready_fraction() == 0.0f);
++    }
++
++    std::printf("test_partition_and_numerical_equivalence: OK\n");
++}
++
++void test_kill_switch() {
++    // 1. Disabled kill-switch is a pure no-op returning false.
++    {
++        BevyWaveConfig off_cfg;
++        off_cfg.enabled = false;
++        BevyKillSwitch ks(off_cfg);
++        CHECK(!ks.active());
++        CHECK(!ks.is_latched_off());
++        CHECK(!ks.observe_ready_fraction(0.50f));
++        CHECK(!ks.observe_ready_fraction(0.0f));
++        CHECK(!ks.observe_ready_fraction(std::numeric_limits<float>::quiet_NaN()));
++        CHECK(ks.observations() == 0u);
++        CHECK(ks.window_filled() == 0);
++        CHECK(!ks.is_latched_off());
++    }
++
++    // 2. Rolling window < 10% auto-latch-off + permanent latch + reset() recovery.
++    {
++        BevyWaveConfig cfg;
++        cfg.enabled             = true;
++        cfg.kill_min_ready_frac = 0.10f;
++        cfg.kill_window         = 8;
++
++        BevyKillSwitch ks(cfg);
++        CHECK(ks.active());
++
++        // First 7 rounds at 0.05f (< 0.10f) do NOT latch until window is full (filled == 8).
++        for (int32_t i = 0; i < 7; ++i) {
++            CHECK(ks.observe_ready_fraction(0.05f));
++            CHECK(ks.active());
++            CHECK(ks.window_filled() == i + 1);
++        }
++
++        // 8th round fills the window with mean = 0.05f < 0.10f -> latches OFF.
++        CHECK(!ks.observe_ready_fraction(0.05f));
++        CHECK(!ks.active());
++        CHECK(ks.is_latched_off());
++        CHECK(ks.window_filled() == 8);
++        CHECK(std::fabs(ks.rolling_mean_ready_fraction() - 0.05f) < 1e-6f);
++
++        // Permanent latch: subsequent high ready_fraction is ignored until reset().
++        const uint64_t obs_at_latch = ks.observations();
++        CHECK(!ks.observe_ready_fraction(1.0f));
++        CHECK(!ks.active());
++        CHECK(ks.is_latched_off());
++        CHECK(ks.observations() == obs_at_latch);
++
++        // reset() restores active state and clears rolling window.
++        ks.reset();
++        CHECK(ks.active());
++        CHECK(!ks.is_latched_off());
++        CHECK(ks.window_filled() == 0);
++        CHECK(ks.observations() == 0u);
++        CHECK(ks.observe_ready_fraction(0.25f));
++        CHECK(ks.active());
++    }
++
++    // 3. Sliding window eviction: stays active while mean >= 0.10f, latches once sliding mean drops < 0.10f.
++    {
++        BevyWaveConfig cfg;
++        cfg.enabled             = true;
++        cfg.kill_min_ready_frac = 0.10f;
++        cfg.kill_window         = 4;
++
++        BevyKillSwitch ks(cfg);
++        for (int32_t i = 0; i < 4; ++i) {
++            CHECK(ks.observe_ready_fraction(0.50f));
++        }
++        CHECK(ks.active());
++        CHECK(std::fabs(ks.rolling_mean_ready_fraction() - 0.50f) < 1e-6f);
++
++        // 3 zeros leave [0, 0, 0, 0.5] -> mean 0.125 >= 0.10 -> still active.
++        for (int32_t i = 0; i < 3; ++i) {
++            CHECK(ks.observe_ready_fraction(0.0f));
++            CHECK(ks.active());
++        }
++        CHECK(std::fabs(ks.rolling_mean_ready_fraction() - 0.125f) < 1e-6f);
++
++        // 4th zero drops rolling mean to 0.0 < 0.10 -> latches OFF!
++        CHECK(!ks.observe_ready_fraction(0.0f));
++        CHECK(!ks.active());
++        CHECK(ks.is_latched_off());
++    }
++
++    // 4. Exact boundary: mean == kill_min_ready_frac stays active; slightly below latches OFF.
++    {
++        BevyWaveConfig cfg;
++        cfg.enabled             = true;
++        cfg.kill_min_ready_frac = 0.10f;
++        cfg.kill_window         = 4;
++
++        BevyKillSwitch ks(cfg);
++        for (int32_t i = 0; i < 4; ++i) {
++            CHECK(ks.observe_ready_fraction(0.10f));
++        }
++        CHECK(ks.active());
++        CHECK(!ks.observe_ready_fraction(0.09f));
++        CHECK(!ks.active());
++    }
++
++    // 5. Default 64-round window auto-latch test.
++    {
++        BevyWaveConfig cfg;
++        cfg.enabled = true; // default kill_window = 64, kill_min_ready_frac = 0.10f
++        BevyKillSwitch ks(cfg);
++        for (int32_t i = 0; i < 63; ++i) {
++            CHECK(ks.observe_ready_fraction(0.08f));
++        }
++        CHECK(ks.active());
++        CHECK(!ks.observe_ready_fraction(0.08f));
++        CHECK(!ks.active());
++    }
++
++    // 6. Fail-closed on invalid ready fractions (NaN, +inf, -inf, < 0, > 1).
++    {
++        BevyWaveConfig cfg;
++        cfg.enabled     = true;
++        cfg.kill_window = 16;
++
++        const float bad_vals[] = {
++            std::numeric_limits<float>::quiet_NaN(),
++            std::numeric_limits<float>::infinity(),
++            -std::numeric_limits<float>::infinity(),
++            -0.0001f,
++            1.0001f,
++        };
++
++        BevyKillSwitch ks(cfg);
++        for (size_t i = 0u; i < sizeof(bad_vals) / sizeof(bad_vals[0]); ++i) {
++            ks.reset();
++            CHECK(ks.active());
++            CHECK(!ks.observe_ready_fraction(bad_vals[i]));
++            CHECK(!ks.active());
++            CHECK(ks.is_latched_off());
++        }
++    }
++
++    std::printf("test_kill_switch: OK\n");
++}
++
++void test_audit_edge_cases() {
++    // Overlapping hit >= 0 and miss >= 0 in the same cell must be rejected by both partition() and verify_exact_equivalence().
++    const int32_t ov_hit[4]  = { 1, 2, -1, 4 };
++    const int32_t ov_miss[4] = { -1, 9, 5, -1 }; // cell (0, 1) has both hit=2 and miss=9
++    const BevyWavePlanes ov_p = BevyWaveClassifier::partition(ov_hit, ov_miss, 2, 2);
++    CHECK(ov_p.n_tokens == 0 && ov_p.k == 0 && ov_p.wave_a_slots.empty() && ov_p.wave_b_slots.empty());
++
++    BevyWavePlanes forged;
++    forged.n_tokens = 2;
++    forged.k = 2;
++    forged.n_ready = 0;
++    forged.n_wait = 2;
++    forged.row_is_ready = { 0u, 0u };
++    forged.wave_a_slots = { -1, -1, -1, -1 };
++    forged.wave_b_slots = { 1, 2, 5, 4 };
++    CHECK(!BevyWaveClassifier::verify_exact_equivalence(forged, ov_hit, ov_miss));
++
++    // Overflow guard on n_ready + n_wait (INT32_MAX + 1 must not trigger signed overflow).
++    const int32_t clean_hit[2]  = { 0, -1 };
++    const int32_t clean_miss[2] = { -1, 1 };
++    BevyWavePlanes ovf = BevyWaveClassifier::partition(clean_hit, clean_miss, 1, 2);
++    CHECK(BevyWaveClassifier::verify_exact_equivalence(ovf, clean_hit, clean_miss));
++    ovf.n_ready = (std::numeric_limits<int32_t>::max)();
++    ovf.n_wait  = 1;
++    CHECK(!BevyWaveClassifier::verify_exact_equivalence(ovf, clean_hit, clean_miss));
++
++    std::printf("test_audit_edge_cases: OK\n");
++}
++
++} // namespace
++
++int main() {
++    test_default_off_zero_alloc_and_env();
++    test_eligibility_fail_closed();
++    test_partition_and_numerical_equivalence();
++    test_kill_switch();
++    test_audit_edge_cases();
++
++    std::printf("ALL BEVY WAVE TESTS PASSED (%d checks)\n", g_checks);
++    return 0;
 +}
 diff --git a/tests/chonk/test-chonk-coprune.cpp b/tests/chonk/test-chonk-coprune.cpp
 new file mode 100644
@@ -102073,6 +103484,318 @@ index 0000000000000000000000000000000000000000..5ab51586ff2d5242af347dabbf03500b
 +        bench(std::move(experts));
 +    }
 +    printf("OK\n");
++    return 0;
++}
+diff --git a/tests/chonk/test-chonk-rivet-selfspec.cpp b/tests/chonk/test-chonk-rivet-selfspec.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee350aa5f97f453de78218d529ffec2c54cd2eb4
+--- /dev/null
++++ b/tests/chonk/test-chonk-rivet-selfspec.cpp
+@@ -0,0 +1,306 @@
++// Standalone CPU checks for the draft-only resident policy.
++#include "chonk/rivet-selfspec.h"
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <limits>
++#include <new>
++
++using namespace chonk;
++
++static size_t allocations = 0;
++
++void * operator new(size_t n) {
++    ++allocations;
++    if (void * p = std::malloc(n ? n : 1)) {
++        return p;
++    }
++    throw std::bad_alloc();
++}
++
++void * operator new[](size_t n) { return ::operator new(n); }
++void operator delete(void * p) noexcept { std::free(p); }
++void operator delete[](void * p) noexcept { std::free(p); }
++void operator delete(void * p, size_t) noexcept { std::free(p); }
++void operator delete[](void * p, size_t) noexcept { std::free(p); }
++
++// Optional direct read count with -DRIVET_WRAP_GETENV -Wl,--wrap=getenv.
++#ifdef RIVET_WRAP_GETENV
++static size_t env_reads = 0;
++extern "C" char * __real_getenv(const char *);
++extern "C" char * __wrap_getenv(const char * name) {
++    ++env_reads;
++    return __real_getenv(name);
++}
++#endif
++
++namespace {
++
++int checks = 0;
++void check(bool ok, const char * expr, int line) {
++    ++checks;
++    if (!ok) {
++        std::fprintf(stderr, "FAIL at line %d: %s\n", line, expr);
++        std::exit(1);
++    }
++}
++#define CHECK(expr) check((expr), #expr, __LINE__)
++
++void set_env(const char * name, const char * value) {
++#ifdef _MSC_VER
++    CHECK(_putenv_s(name, value ? value : "") == 0);
++#else
++    CHECK((value ? setenv(name, value, 1) : unsetenv(name)) == 0);
++#endif
++}
++
++void test_config() {
++    set_env("CHONK_RIVET_K_DRAFT", "99");
++    set_env("CHONK_RIVET_MIN_K_RATIO", "-1");
++    set_env("CHONK_RIVET_MIN_KEPT_MASS", "2");
++    set_env("CHONK_RIVET_MIN_ACCEPT", "0.375");
++    set_env("CHONK_RIVET_ACCEPT_WINDOW", "999");
++    set_env("CHONK_RIVET_AUTO_PAUSE", "0");
++    const char * disabled[] = { nullptr, "0", "2", "1x", "" };
++    for (const char * value : disabled) {
++        set_env("CHONK_RIVET_SELFSPEC", value);
++#ifdef RIVET_WRAP_GETENV
++        env_reads = 0;
++#endif
++        const size_t before = allocations;
++        const auto cfg = RivetConfig::from_env();
++        CHECK(allocations == before);
++#ifdef RIVET_WRAP_GETENV
++        CHECK(env_reads == 1);
++#endif
++        CHECK(!cfg.enabled && cfg.k_draft == 3 && cfg.min_k_ratio == 0.50f);
++        CHECK(cfg.min_kept_mass == 0.25f && cfg.min_accept_rate == 0.25f);
++        CHECK(cfg.accept_window == 32 && cfg.auto_pause_on_cold);
++    }
++    set_env("CHONK_RIVET_SELFSPEC", "1");
++    auto cfg = RivetConfig::from_env();
++    CHECK(cfg.enabled && cfg.k_draft == 8 && cfg.accept_window == 128);
++    CHECK(cfg.min_k_ratio == 0 && cfg.min_kept_mass == 1);
++    CHECK(cfg.min_accept_rate == 0.375f && !cfg.auto_pause_on_cold);
++
++    set_env("CHONK_RIVET_K_DRAFT", "-1");
++    set_env("CHONK_RIVET_ACCEPT_WINDOW", "0");
++    set_env("CHONK_RIVET_MIN_ACCEPT", "nan");
++    set_env("CHONK_RIVET_MIN_K_RATIO", "1.5");
++    set_env("CHONK_RIVET_MIN_KEPT_MASS", "-0.25");
++    set_env("CHONK_RIVET_AUTO_PAUSE", nullptr);
++    cfg = RivetConfig::from_env();
++    CHECK(cfg.k_draft == 1 && cfg.accept_window == 1 && cfg.auto_pause_on_cold);
++    CHECK(cfg.min_k_ratio == 1 && cfg.min_kept_mass == 0 && cfg.min_accept_rate == 0.25f);
++}
++
++void test_pass_guard() {
++    RivetConfig cfg;
++    for (int bits = 0; bits < 128; ++bits) {
++        cfg.enabled = (bits & 1) != 0;
++        RivetPassContext ctx;
++        ctx.is_draft_pass     = (bits & 2) != 0;
++        ctx.is_verify_pass    = (bits & 4) != 0;
++        ctx.psr_active        = (bits & 8) != 0;
++        ctx.route_bias_active = (bits & 16) != 0;
++        ctx.cold_tail_active  = (bits & 32) != 0;
++        ctx.cache_active      = (bits & 64) != 0;
++        CHECK(RivetPassContext::allow_resident_draft(cfg, ctx) == (bits == (1 | 2 | 64)));
++    }
++}
++
++constexpr float nan_weight = std::numeric_limits<float>::quiet_NaN();
++constexpr float inf_weight = std::numeric_limits<float>::infinity();
++
++void test_mask() {
++    RivetConfig cfg;
++    cfg.enabled = true;
++    const int32_t ids[] = { 8, 4, 2, 7, 3 };
++    const float weights[] = { 0.45f, 0.3f, 0.12f, 0.10f, 0.03f };
++    int32_t out[5];
++    float w[5];
++    uint8_t resident[5] = {};
++    for (int bits = 0; bits < 32; ++bits) {
++        for (int j = 0; j < 5; ++j) {
++            resident[j] = (bits >> j) & 1;
++        }
++        const auto r = RivetResidentMask::apply(ids, weights, resident, 5, cfg, out, w);
++        double total = 0, kept = 0, sum = 0;
++        int count = 0;
++        for (int j = 0; j < 5; ++j) {
++            CHECK(out[j] == (resident[j] ? ids[j] : -1));
++            CHECK(std::isfinite(w[j]) && w[j] >= 0);
++            CHECK(resident[j] || w[j] == 0);
++            total += weights[j];
++            kept += resident[j] ? weights[j] : 0;
++            count += resident[j];
++            sum += w[j];
++        }
++        CHECK(r.kept_count == count && r.dropped_count == 5 - count);
++        CHECK(r.min_k_met == (count >= 2));
++        CHECK(std::abs(r.kept_mass_frac - kept / total) < 1e-6);
++        CHECK(r.fallback_empty == (static_cast<float>(kept / total) < cfg.min_kept_mass));
++        CHECK(std::abs(sum - (count ? total : 0)) < 1e-6);
++        for (int j = 0; j < 5; ++j) {
++            if (resident[j]) {
++                CHECK(std::abs(w[j] - weights[j] * total / kept) < 1e-6);
++            }
++        }
++    }
++
++    const uint8_t one_hit[] = { 1, 0 };
++    const float boundary[] = { 0.25f, 0.75f };
++    CHECK(!RivetResidentMask::apply(ids, boundary, one_hit, 2, cfg, out, w).fallback_empty);
++    const float below[] = { std::nextafter(0.25f, 0.0f), 0.75f };
++    CHECK(RivetResidentMask::apply(ids, below, one_hit, 2, cfg, out, w).fallback_empty);
++    CHECK(out[1] == -1 && w[1] == 0 && w[0] == 1);
++    const float largest = (std::numeric_limits<float>::max)();
++    const float huge[] = { largest, largest };
++    CHECK(RivetResidentMask::apply(ids, huge, one_hit, 2, cfg, out, w).fallback_empty);
++    CHECK(w[0] == 0 && w[1] == 0 && out[1] == -1);
++
++    const uint8_t hits[] = { 1, 1, 1, 0, 1 };
++    const float dirty[] = { -1, nan_weight, 0.5f, 0.25f, inf_weight };
++    cfg.min_k_ratio = 1;
++    auto r = RivetResidentMask::apply(ids, dirty, hits, 5, cfg, out, w);
++    CHECK(!r.fallback_empty && !r.min_k_met && r.kept_count == 4);
++    CHECK(w[0] == 0 && w[1] == 0 && w[2] == 0.75f && w[3] == 0 && w[4] == 0);
++    CHECK(RivetResidentMask::apply(ids, weights, hits, 1, cfg, out, w).min_k_met);
++    CHECK(RivetResidentMask::apply(ids, dirty, hits, 2, cfg, out, w).fallback_empty);
++    CHECK(w[0] == 0 && w[1] == 0);
++    cfg.min_kept_mass = 0;
++    const float zero_hits[] = { 0, 0, 0, 1, 0 };
++    CHECK(RivetResidentMask::apply(ids, zero_hits, hits, 5, cfg, out, w).fallback_empty);
++    CHECK(out[3] == -1 && w[3] == 0 && w[0] == 0);
++    CHECK(RivetResidentMask::apply(ids, weights, hits, 0, cfg, out, w).fallback_empty);
++    CHECK(RivetResidentMask::apply(nullptr, weights, hits, 5, cfg, out, w).fallback_empty);
++    CHECK(RivetResidentMask::apply(ids, nullptr, hits, 5, cfg, out, w).fallback_empty);
++    CHECK(RivetResidentMask::apply(ids, weights, nullptr, 5, cfg, out, w).fallback_empty);
++    CHECK(RivetResidentMask::apply(ids, weights, hits, 5, cfg, nullptr, w).fallback_empty);
++    CHECK(RivetResidentMask::apply(ids, weights, hits, 5, cfg, out, nullptr).fallback_empty);
++}
++
++void test_controller() {
++    RivetConfig cfg;
++    RivetController off(cfg);
++    CHECK(!off.active() && off.recommended_draft_len() == 0);
++    CHECK(!off.observe_round(3, 3, 1));
++    cfg.enabled = true;
++    cfg.accept_window = 2;
++    RivetController ctl(cfg);
++    CHECK(ctl.active() && ctl.recommended_draft_len() == 3);
++    CHECK(ctl.observe_round(3, 1, 1) && ctl.recommended_draft_len() == 3);
++    CHECK(ctl.observe_round(3, 1, 1) && ctl.recommended_draft_len() == 2);
++    CHECK(ctl.observe_round(2, 2, 1) && ctl.recommended_draft_len() == 2);
++    CHECK(ctl.observe_round(2, 2, 1) && ctl.recommended_draft_len() == 3);
++    CHECK(ctl.observe_round(3, 3, 1) && ctl.recommended_draft_len() == 3);
++    CHECK(ctl.observe_round(3, 0, 1));
++    CHECK(!ctl.observe_round(3, 0, 1));
++    CHECK(!ctl.active() && ctl.recommended_draft_len() == 0);
++    CHECK(!ctl.observe_round(3, 3, 1));
++    ctl.reset();
++    CHECK(ctl.active() && ctl.recommended_draft_len() == 3);
++    CHECK(ctl.observe_round(3, 3, 0));
++    CHECK(!ctl.observe_round(3, 3, 0.24f) && !ctl.active());
++
++    auto invalid = [&](int drafted, int accepted, float mass) {
++        ctl.reset();
++        CHECK(!ctl.observe_round(drafted, accepted, mass));
++        CHECK(!ctl.active() && ctl.recommended_draft_len() == 0);
++    };
++    invalid(0, 0, 1);
++    invalid(-1, 0, 1);
++    invalid(2, -1, 1);
++    invalid(2, 3, 1);
++    invalid(2, 1, nan_weight);
++    invalid(2, 1, inf_weight);
++    invalid(2, 1, -0.01f);
++    invalid(2, 1, 1.01f);
++
++    // NaN config thresholds must fail closed (never disable fallback/auto-pause).
++    {
++        RivetConfig nan_cfg;
++        nan_cfg.enabled = true;
++        nan_cfg.min_k_ratio = nan_weight;
++        nan_cfg.min_kept_mass = nan_weight;
++        nan_cfg.min_accept_rate = nan_weight;
++        nan_cfg.accept_window = 1;
++        const int32_t n_ids[] = { 10, 20 };
++        const float n_w[] = { 0.6f, 0.4f };
++        const uint8_t n_res[] = { 1, 0 };
++        int32_t n_out[2] = {};
++        float n_ow[2] = {};
++        const auto nr = RivetResidentMask::apply(n_ids, n_w, n_res, 2, nan_cfg, n_out, n_ow);
++        CHECK(nr.fallback_empty && !nr.min_k_met && n_out[1] == -1);
++        RivetController nan_ctl(nan_cfg);
++        CHECK(!nan_ctl.observe_round(4, 2, 0.5f) && !nan_ctl.active());
++    }
++
++    // Exact 40% rolling rate (2/5) must stay inside [0.40, 0.70) deadband (no spurious shrink),
++    // and large-denominator eviction must have zero negative sum drift.
++    {
++        RivetConfig db_cfg;
++        db_cfg.enabled = true;
++        db_cfg.k_draft = 3;
++        db_cfg.accept_window = 5;
++        RivetController db(db_cfg);
++        CHECK(db.observe_round(1, 1, 1.0f));
++        CHECK(db.observe_round(1, 1, 1.0f));
++        CHECK(db.observe_round(1, 0, 1.0f));
++        CHECK(db.observe_round(1, 0, 1.0f));
++        CHECK(db.observe_round(1, 0, 1.0f));
++        CHECK(db.active() && db.recommended_draft_len() == 3);
++
++        RivetConfig dr_cfg;
++        dr_cfg.enabled = true;
++        dr_cfg.accept_window = 2;
++        dr_cfg.min_accept_rate = 0.0f;
++        RivetController dr(dr_cfg);
++        CHECK(dr.observe_round(1, 1, 1.0f));
++        CHECK(dr.observe_round(1000000001, 1, 1.0f));
++        CHECK(dr.observe_round(1, 0, 1.0f));
++        CHECK(dr.observe_round(1, 0, 1.0f));
++        CHECK(dr.active());
++    }
++
++    // In-place aliasing safety (out_ids == expert_ids, out_weights == weights).
++    {
++        int32_t a_ids[] = { 3, 7, 11 };
++        float a_w[] = { 0.25f, 0.50f, 0.25f };
++        const uint8_t a_res[] = { 1, 0, 1 };
++        RivetConfig a_cfg;
++        a_cfg.enabled = true;
++        const auto ar = RivetResidentMask::apply(a_ids, a_w, a_res, 3, a_cfg, a_ids, a_w);
++        CHECK(!ar.fallback_empty && ar.kept_count == 2 && a_ids[0] == 3 && a_ids[1] == -1 && a_ids[2] == 11);
++        CHECK(std::fabs((a_w[0] + a_w[2]) - 1.0f) < 1e-6f && a_w[1] == 0.0f);
++    }
++
++    cfg.accept_window = 128;
++    RivetController full(cfg);
++    for (int i = 0; i < 256; ++i) {
++        CHECK(full.observe_round(4, 1, 0.25f));
++    }
++    CHECK(!full.observe_round(4, 1, std::nextafter(0.25f, 0.0f)));
++
++    cfg.auto_pause_on_cold = false;
++    cfg.accept_window = 1;
++    RivetController warm(cfg);
++    for (int i = 0; i < 5; ++i) {
++        CHECK(warm.observe_round(1, 0, 0));
++    }
++    CHECK(warm.recommended_draft_len() == 1);
++    CHECK(warm.observe_round(10, 7, 1) && warm.recommended_draft_len() == 2);
++    CHECK(warm.observe_round(5, 2, 1) && warm.recommended_draft_len() == 2);
++}
++
++} // namespace
++
++int main() {
++    test_config();
++    test_pass_guard();
++    test_mask();
++    test_controller();
++    std::printf("RIVET: %d checks passed\n", checks);
 +    return 0;
 +}
 diff --git a/tests/chonk/test-chonk-seams-2a.cpp b/tests/chonk/test-chonk-seams-2a.cpp
