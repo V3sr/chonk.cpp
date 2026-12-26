@@ -105,7 +105,7 @@ jobs:
       - name: Check engine delta, test inventory and launcher defaults
         shell: bash
         run: |
-          python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json --patch patches/chonk-v2.4.patch --slot 15 --workflow .github/workflows/ci-preflight.yml --launcher chonk_launch.py
+          python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json --patch patches/chonk-v2.4.patch --slot 16 --workflow .github/workflows/ci-preflight.yml --launcher chonk_launch.py
 
       - name: Run CPU-only test suite
         shell: bash
@@ -218,10 +218,11 @@ jobs:
             test-chonk-prefetch-credit \
             test-chonk-spec-union \
             test-chonk-expert-pack \
-            test-chonk-linux-reader
+            test-chonk-linux-reader \
+            test-chonk-prefill-mixed-banks
           python3 -B tests/test_pack_cpk4.py --emit llama_build/cpk4-fixtures
           ctest --test-dir llama_build --output-on-failure --no-tests=error --output-junit "${GITHUB_WORKSPACE}/chonk-ctest.xml" \
-            -R "^test-chonk-(prefill|prefill-q8-int8|prefill-q8-mx|prefill-pp32k-threshold|prefill-pp32k-global|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|seams-2a|seams-2b|seams-2c|deepseek41-2d|glm54-3a|moe-cache-ops|hy4-ops|suffix-anchor|glm-loop-2e|apro-moe|loop-exit|bevy-wave|rivet-selfspec|aeons-budget|coprune|lane2|wave-c2|dfly21|dflash2-nemo|hy41|ese-compact|partial-pin|mxcode2b|args|decode-turbo|bailing3-compat|env-deadend-guard|budget-fuzz|phase-ledger|kld-math|tiny-moe-sha|trajectory|host-reservation|nvme-pipeline|prefill-tier|prefetch-credit|spec-union|expert-pack|linux-reader|linux-reader-setup|linux-reader-direct|linux-reader-register|linux-reader-submit|linux-reader-zero)$"
+            -R "^test-chonk-(prefill|prefill-q8-int8|prefill-q8-mx|prefill-pp32k-threshold|prefill-pp32k-global|startup-seed|psr|host-tier|loop-carry|issue7-fixes|ostinato|draft-policy-fp|seams|seams-2a|seams-2b|seams-2c|deepseek41-2d|glm54-3a|moe-cache-ops|hy4-ops|suffix-anchor|glm-loop-2e|apro-moe|loop-exit|bevy-wave|rivet-selfspec|aeons-budget|coprune|lane2|wave-c2|dfly21|dflash2-nemo|hy41|ese-compact|partial-pin|mxcode2b|args|decode-turbo|bailing3-compat|env-deadend-guard|budget-fuzz|phase-ledger|kld-math|tiny-moe-sha|trajectory|host-reservation|nvme-pipeline|prefill-tier|prefetch-credit|spec-union|expert-pack|linux-reader|linux-reader-setup|linux-reader-direct|linux-reader-register|linux-reader-submit|linux-reader-zero|prefill-mixed-banks)$"
           python3 - <<'PY'
           import collections, json, pathlib, xml.etree.ElementTree as ET
           required = json.loads(pathlib.Path("scripts/chonk_delta.json").read_text())["required_ctests"]

@@ -427,7 +427,8 @@
     "test-chonk-linux-reader-direct",
     "test-chonk-linux-reader-register",
     "test-chonk-linux-reader-submit",
-    "test-chonk-linux-reader-zero"
+    "test-chonk-linux-reader-zero",
+    "test-chonk-prefill-mixed-banks"
   ],
   "build_targets": [
     "test-chonk-prefill",
@@ -478,7 +479,8 @@
     "test-chonk-prefetch-credit",
     "test-chonk-spec-union",
     "test-chonk-expert-pack",
-    "test-chonk-linux-reader"
+    "test-chonk-linux-reader",
+    "test-chonk-prefill-mixed-banks"
   ],
   "slots": [
     {
@@ -836,6 +838,34 @@
       ],
       "flags": [
         "CHONK_NVME_READ_FIXED"
+      ],
+      "required_receipts": []
+    },
+    {
+      "slot": "16",
+      "milestone": "v3.0",
+      "max_upstream_files": 1,
+      "max_upstream_add": 156,
+      "max_upstream_del": 20,
+      "allowed_upstream_paths": [
+        "src/llama-moe-cache.cpp"
+      ],
+      "upstream_file_budgets": {
+        "src/llama-moe-cache.cpp": {
+          "add": 156,
+          "del": 20
+        }
+      },
+      "added_engine_files": [
+        "src/chonk/prefill-mixed-banks.h",
+        "tests/chonk/test-chonk-prefill-mixed-banks.cpp"
+      ],
+      "running_added_count": 211,
+      "new_ctests": [
+        "test-chonk-prefill-mixed-banks"
+      ],
+      "flags": [
+        "CHONK_PREFILL_STREAM_MIXED"
       ],
       "required_receipts": []
     }
