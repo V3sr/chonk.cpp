@@ -10,6 +10,8 @@ Run scripts from the repository root. Check the [release tag and engine pins](..
 
 ## Measure and inspect
 
+- [run_v26_silicon_suite.py](run_v26_silicon_suite.py) previews the S1-S5 plan by default. Follow the [v2.6 silicon verification runbook](../docs/SILICON_VERIFICATION_V26.md) for live `GET /chonk_stats` capture and S3/S4 server overrides.
+- Review callers of `chonk_agent_bench.py`, `generate_v2_cards.py`, `chonk_mutants.py` and `chonk_ship_gate.py`. Keep all four scripts.
 - [Agent benchmark](chonk_agent_bench.py), [paired comparisons](chonk_aba_harness.py) and [KLD gate](chonk_kld_gate.py) cover different parts of the [measurement protocol](../docs/benchmarks/methodology.md).
 - [GLM trace analysis](analyze_glm54_trace.py) reads route traces and can produce an expert set. [Trace simulation](moe_trace_sim.py) models cache behavior offline.
 - [Chart generator](generate_v2_cards.py) produces benchmark cards. See the [published summaries](../docs/benchmarks/README.md) for build labels.
