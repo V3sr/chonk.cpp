@@ -112,7 +112,10 @@ def test_engine_asan_server_workflow():
         assert f'-DCMAKE_{lang}_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g1"' in commands
     for option in ("LLAMA_BUILD_COMMON", "LLAMA_BUILD_TOOLS", "LLAMA_BUILD_SERVER", "LLAMA_BUILD_TESTS"):
         assert f"-D{option}=ON" in commands
-    assert "-DGGML_CUDA=OFF" in commands and "-DGGML_VULKAN=OFF" in commands
+    assert "-DGGML_NATIVE=OFF" in commands and "-DGGML_CUDA=OFF" in commands and "-DGGML_VULKAN=OFF" in commands
+    ctest_job = yaml.safe_load(WORKFLOW.read_text(encoding="ascii"))["jobs"]["engine-ctest"]
+    ctest_commands = "\n".join(step.get("run", "") for step in ctest_job["steps"])
+    assert "-DGGML_NATIVE=OFF" in ctest_commands
     assert 'targets=$(python3 -c \'import json; print(*json.load(open("scripts/chonk_delta.json"))["build_targets"])\')' in commands
     assert 'read -ra targets <<< "$targets"' in commands
     assert any(line.startswith("cmake --build ") and line.endswith('--target llama-server "${targets[@]}"')

@@ -136,9 +136,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-cpu-ctest-${{ env.LLAMA_CPP_BASE_SHA }}-${{ hashFiles('patches/chonk-v2.4.patch') }}
+          key: ccache-cpu-ctest-v2-${{ env.LLAMA_CPP_BASE_SHA }}-${{ hashFiles('patches/chonk-v2.4.patch') }}
           restore-keys: |
-            ccache-cpu-ctest-${{ env.LLAMA_CPP_BASE_SHA }}-
+            ccache-cpu-ctest-v2-${{ env.LLAMA_CPP_BASE_SHA }}-
 
       - name: Fetch pinned llama.cpp base and apply chonk patch
         shell: bash
@@ -161,6 +161,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DGGML_NATIVE=OFF \
             -DGGML_CUDA=OFF \
             -DGGML_VULKAN=OFF \
             -DBUILD_SHARED_LIBS=OFF \
@@ -265,9 +266,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-cpu-asan-server-${{ env.LLAMA_CPP_BASE_SHA }}-${{ hashFiles('patches/chonk-v2.4.patch') }}
+          key: ccache-cpu-asan-server-v2-${{ env.LLAMA_CPP_BASE_SHA }}-${{ hashFiles('patches/chonk-v2.4.patch') }}
           restore-keys: |
-            ccache-cpu-asan-server-${{ env.LLAMA_CPP_BASE_SHA }}-
+            ccache-cpu-asan-server-v2-${{ env.LLAMA_CPP_BASE_SHA }}-
 
       - name: Fetch pinned llama.cpp and apply chonk patch
         shell: bash
@@ -287,7 +288,7 @@ jobs:
             -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g1" \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g1" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_NATIVE=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DBUILD_SHARED_LIBS=OFF \
             -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_EXAMPLES=OFF \
             -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON
           targets=$(python3 -c 'import json; print(*json.load(open("scripts/chonk_delta.json"))["build_targets"])')
