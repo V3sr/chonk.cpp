@@ -100,7 +100,7 @@ def test_manifest_and_workflow():
             assert set(slot["new_ctests"]) <= set(M["build_targets"])
     workflow = WORKFLOW.read_text(encoding="ascii")
     delta.workflow(workflow, M)
-    assert "--slot 21 --workflow" in workflow
+    assert "--slot 22 --workflow" in workflow
     assert 'CHONK_UNION_EXE="llama_build/bin/test-chonk-bailing3-compat" python3 -B tests/test_chonk_union_direct.py -v' in workflow
     assert "python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json" in workflow
 
@@ -146,7 +146,8 @@ def test_live_patch_matches_chonk_delta_manifest():
             "4b2bb1b6e0795235c136e6ea3505c9e6cacec26a01495300086caad9178ea551": "19",
             "21aa089e8a71df8ce938b615f8951c80e33a4c1982a37623802ca004fa810fab": "20",
             "81b5e44767d2beebbe6d2b97f3f61821b1d33a69aecb8adbf493e286d2400364": "20",
-        }.get(digest, "21")
+            "6e261270d8c16600e1c8db50c64fc9a5cbc2615140a30b5922b29a6d7659fad1": "21",
+        }.get(digest, "22")
         if slot >= "08":
             check_slot_defaults(PATCH.read_bytes().decode(), slot, ROOT / "chonk_launch.py")
         args = [slot, "--launcher", ROOT / "chonk_launch.py"]
@@ -167,7 +168,15 @@ def test_slot_05_preserves_every_upstream_edit():
             parent = "1fdc8788bab959a4c050fa4dbb91ad28ac16f772"
             prior17 = delta.parse_patch(delta.git("show", f"{parent}:patches/chonk-v2.4.patch", cwd=ROOT))
             paths = M["upstream_allowlist"] + slot16["added_upstream_paths"]
-            slot18, slot19, slot20, slot21 = M["slots"][13:17]
+            slot18, slot19, slot20, slot21, slot22 = M["slots"][13:18]
+            if slot22["flags"][0] in files[delta.REGISTRY].text:
+                prior21 = delta.parse_patch(
+                    delta.git("show", "6762c68126cd4b4f5f0494a8cbaa460f185bfe53:patches/chonk-v2.4.patch", cwd=ROOT)
+                )
+                stats = delta.patch_stats(prior21, files, paths + slot19["added_upstream_paths"],
+                                          base_repo=base_repo, base_commit=M["base_commit"])
+                delta.check_budget(stats, slot22)
+                files = prior21
             if slot21["added_engine_files"][0] in files:
                 prior20 = delta.parse_patch(
                     delta.git("show", "c4fdf1661aea384df4021a1667e84049a1b6c2e6:patches/chonk-v2.4.patch", cwd=ROOT)
@@ -775,9 +784,9 @@ def test_slot_20_export(tmp_path, changes, error):
 def test_slot_21_manifest():
     prior = MANIFEST.read_bytes().split(b'  "slots": [\n', 1)[1].split(b',\n    {\n      "slot": "21"', 1)[0]
     assert hashlib.sha256(prior).hexdigest() == "db1bf1f96f2a68a3b1ee3ad15781dbd020be4add496e7f868030d66c75f33bdc"
-    slot = M["slots"][-1]
+    slot = M["slots"][16]
     assert slot["slot"] == "21" and slot["milestone"] == "v2.6"
-    assert (len(delta.upstream_paths(M, M["slots"])), slot["running_added_count"]) == (109, 226)
+    assert (len(delta.upstream_paths(M, M["slots"][:17])), slot["running_added_count"]) == (109, 226)
     assert slot["added_engine_files"] == ["src/chonk/moe-stats-guard.h"]
     assert slot["new_ctests"] == slot["flags"] == slot["required_receipts"] == []
     assert "test-chonk-issue7-fixes" in M["required_ctests"]
@@ -797,6 +806,30 @@ def test_slot_21_manifest():
 ])
 def test_slot_21_export(tmp_path, changes, error):
     check_slot_export(tmp_path, 16, changes, error)
+
+
+def test_slot_22_manifest():
+    prior = MANIFEST.read_bytes().split(b'  "slots": [\n', 1)[1].split(b',\n    {\n      "slot": "22"', 1)[0]
+    assert hashlib.sha256(prior).hexdigest() == "2ff4fb89838158f19ba921b327b8aebb8690a0d8b1ff23717aadebea374bd9e4"
+    slot = M["slots"][-1]
+    assert slot["slot"] == "22" and slot["milestone"] == "v2.6"
+    assert (len(delta.upstream_paths(M, M["slots"])), slot["running_added_count"]) == (109, 226)
+    assert slot["added_engine_files"] == slot["new_ctests"] == slot["required_receipts"] == []
+    assert slot["flags"] == ["CHONK_PREFILL_TIER_SPARSE"]
+    assert "test-chonk-prefill-tier" in M["required_ctests"]
+    assert (slot["max_upstream_files"], slot["max_upstream_add"], slot["max_upstream_del"]) == (1, 61, 18)
+    assert slot["allowed_upstream_paths"] == ["src/llama-moe-cache.cpp"]
+    assert slot["upstream_file_budgets"] == {"src/llama-moe-cache.cpp": {"add": 61, "del": 18}}
+
+
+@pytest.mark.parametrize("changes,error", [
+    ({"src/llama-moe-cache.cpp": (61, 18)}, None),
+    ({"src/llama-moe-cache.cpp": (62, 18)}, "1 files +62/-18"),
+    ({"src/llama-moe-cache.cpp": (61, 19)}, "1 files +61/-19"),
+    ({"src/CMakeLists.txt": (1, 0)}, "disallowed ['src/CMakeLists.txt']"),
+])
+def test_slot_22_export(tmp_path, changes, error):
+    check_slot_export(tmp_path, 17, changes, error)
 
 
 def upstream_block(path, added=1, deleted=0):
@@ -862,7 +895,7 @@ def test_slot_13_zero_is_a_nonempty_path():
     (10, "CHONK_NVME_READ_FIXED"), (11, "CHONK_FAST_STARTUP"), (12, "CHONK_SPEC_UNION_ORACLE"),
     (13, "CHONK_IQ_LOP3_GEMV"), (13, "CHONK_VRAM_RPB_ADMIT"),
     (14, "CHONK_ADAPTIVE_SPEC"), (14, "CHONK_EXPERT_PACK_VERIFY_READS"), (14, "CHONK_PROMPT_CACHE_DIR"),
-    (15, "CHONK_PREFILL_STREAM_MIXED"),
+    (15, "CHONK_PREFILL_STREAM_MIXED"), (17, "CHONK_PREFILL_TIER_SPARSE"),
 ])
 @pytest.mark.parametrize("source", ["registry", "engine", "launcher"])
 def test_slot_default_on(tmp_path, index, flag, source):

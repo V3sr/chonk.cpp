@@ -323,6 +323,15 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "submit_async",
         "CHONK_NVME_SHADOW_PREFETCH",
     ),
+    "slot22-prefill-tier-sparse": (
+        'CHONK_ENV_ENTRY("CHONK_PREFILL_TIER_SPARSE", "bool", "0", "0..1", "engine", "NONE")',
+        "inline bool prefill_tier_sparse_enabled()",
+        "void prepare_hits_only(",
+        "const bool tier_sparse = !bulk && chonk::prefill_tier_sparse_enabled();",
+        "pimpl->prefill_tier.prepare_hits_only(",
+        "struct PrefillWaveTrace",
+        "test_sparse_prefill_hits_only_384_385_lru_and_wave_trace();",
+    ),
     "slot21-issue7-telemetry": (
         "moe-stats-guard.h",
         "should_emit_moe_cache_stats",
