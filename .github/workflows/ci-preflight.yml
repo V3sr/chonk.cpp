@@ -105,7 +105,7 @@ jobs:
       - name: Check engine delta, test inventory and launcher defaults
         shell: bash
         run: |
-          python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json --patch patches/chonk-v2.4.patch --slot 23a --workflow .github/workflows/ci-preflight.yml --launcher chonk_launch.py
+          python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json --patch patches/chonk-v2.4.patch --slot 24 --workflow .github/workflows/ci-preflight.yml --launcher chonk_launch.py
 
       - name: Run CPU-only test suite
         shell: bash

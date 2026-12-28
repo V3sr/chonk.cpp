@@ -1250,7 +1250,7 @@
       "required_receipts": []
     },
     {
-      "slot": "23a",
+      "slot": "24",
       "milestone": "v2.6",
       "max_upstream_files": 1,
       "max_upstream_add": 1,
