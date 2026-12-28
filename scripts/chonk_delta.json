@@ -1248,6 +1248,27 @@
       ],
       "flags": [],
       "required_receipts": []
+    },
+    {
+      "slot": "23a",
+      "milestone": "v2.6",
+      "max_upstream_files": 1,
+      "max_upstream_add": 1,
+      "max_upstream_del": 1,
+      "allowed_upstream_paths": [
+        "src/llama-context.cpp"
+      ],
+      "upstream_file_budgets": {
+        "src/llama-context.cpp": {
+          "add": 1,
+          "del": 1
+        }
+      },
+      "added_engine_files": [],
+      "running_added_count": 228,
+      "new_ctests": [],
+      "flags": [],
+      "required_receipts": []
     }
   ]
 }

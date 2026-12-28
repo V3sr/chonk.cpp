@@ -325,6 +325,11 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "submit_async",
         "CHONK_NVME_SHADOW_PREFETCH",
     ),
+    "slot23a-nemochonk-compact-rollback": (
+        "(model.arch == LLM_ARCH_NEMOCHONK && !hparams.ssm_gdp_compact_state)",
+        "static void test_nemochonk_compact_rollback_parity()",
+        "test_nemochonk_compact_rollback_parity();",
+    ),
     "slot23-shared-prefix": (
         "plan_shared_prefix(",
         "llama_build_and_test(test-chonk-shared-prefix.cpp LABEL main)",

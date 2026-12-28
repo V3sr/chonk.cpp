@@ -100,7 +100,7 @@ def test_manifest_and_workflow():
             assert set(slot["new_ctests"]) <= set(M["build_targets"])
     workflow = WORKFLOW.read_text(encoding="ascii")
     delta.workflow(workflow, M)
-    assert "--slot 23 --workflow" in workflow
+    assert "--slot 23a --workflow" in workflow
     assert 'CHONK_UNION_EXE="llama_build/bin/test-chonk-bailing3-compat" python3 -B tests/test_chonk_union_direct.py -v' in workflow
     assert "python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json" in workflow
 
@@ -155,14 +155,15 @@ def test_live_patch_matches_chonk_delta_manifest():
             "81b5e44767d2beebbe6d2b97f3f61821b1d33a69aecb8adbf493e286d2400364": "20",
             "6e261270d8c16600e1c8db50c64fc9a5cbc2615140a30b5922b29a6d7659fad1": "21",
             "ea594e080cccb72fc9a9348578044cc8dd27131b01a7f82aebaa97ed55560bfa": "22",
-        }.get(digest, "23")
+            "e3d12f6c6602aede4c5da116e51e50b09e61614331c8f0605f76b39dd8981ec9": "23",
+        }.get(digest, "23a")
         if slot >= "08":
             check_slot_defaults(PATCH.read_bytes().decode(), slot, ROOT / "chonk_launch.py")
         args = [slot, "--launcher", ROOT / "chonk_launch.py"]
     result = invoke("--patch", PATCH, "--workflow", WORKFLOW, "--slot", *args)
     assert result.returncode == 0, result.stderr
-    if args[0] == "23":
-        assert result.stdout.strip() == "PASS slot 23: 109 upstream, 228 added"
+    if args[0] == "23a":
+        assert result.stdout.strip() == "PASS slot 23a: 109 upstream, 228 added"
 
 
 def test_slot_05_preserves_every_upstream_edit():
@@ -178,7 +179,15 @@ def test_slot_05_preserves_every_upstream_edit():
             parent = "1fdc8788bab959a4c050fa4dbb91ad28ac16f772"
             prior17 = delta.parse_patch(delta.git("show", f"{parent}:patches/chonk-v2.4.patch", cwd=ROOT))
             paths = M["upstream_allowlist"] + slot16["added_upstream_paths"]
-            slot18, slot19, slot20, slot21, slot22, slot23 = M["slots"][13:19]
+            slot18, slot19, slot20, slot21, slot22, slot23, slot23a = M["slots"][13:20]
+            if "test_nemochonk_compact_rollback_parity" in files["tests/chonk/test-chonk-trajectory.cpp"].text:
+                prior23 = delta.parse_patch(
+                    delta.git("show", "9a1f4cc25163e56e0657ca60a580003151f7749e:patches/chonk-v2.4.patch", cwd=ROOT)
+                )
+                stats = delta.patch_stats(prior23, files, delta.upstream_paths(M, M["slots"][:20]))
+                assert stats == {"src/llama-context.cpp": (1, 1)}
+                delta.check_budget(stats, slot23a)
+                files = prior23
             if slot23["added_engine_files"][0] in files:
                 prior22 = delta.parse_patch(
                     delta.git("show", "de5e6ab4f39f4650ab181c6efa6cb281b9f4d6df:patches/chonk-v2.4.patch", cwd=ROOT)
@@ -871,6 +880,28 @@ def test_slot_23_manifest():
 ])
 def test_slot_23_export(tmp_path, changes, error):
     check_slot_export(tmp_path, 18, changes, error)
+
+
+def test_slot_23a_manifest():
+    prior = MANIFEST.read_bytes().split(b'  "slots": [\n', 1)[1].split(b',\n    {\n      "slot": "23a"', 1)[0]
+    assert hashlib.sha256(prior).hexdigest() == "b86fde7ef32026d98fe43cb195213c10e2ff1e1591885e91e00f497fbd6e601a"
+    slot = M["slots"][19]
+    assert slot["slot"] == "23a" and slot["milestone"] == "v2.6"
+    assert (len(delta.upstream_paths(M, M["slots"][:20])), slot["running_added_count"]) == (109, 228)
+    assert slot["added_engine_files"] == slot["new_ctests"] == slot["flags"] == slot["required_receipts"] == []
+    assert (slot["max_upstream_files"], slot["max_upstream_add"], slot["max_upstream_del"]) == (1, 1, 1)
+    assert slot["allowed_upstream_paths"] == ["src/llama-context.cpp"]
+    assert slot["upstream_file_budgets"] == {"src/llama-context.cpp": {"add": 1, "del": 1}}
+
+
+@pytest.mark.parametrize("changes,error", [
+    ({"src/llama-context.cpp": (1, 1)}, None),
+    ({"src/llama-context.cpp": (2, 1)}, "1 files +2/-1"),
+    ({"src/llama-context.cpp": (1, 2)}, "1 files +1/-2"),
+    ({"src/llama-moe-cache.cpp": (1, 1)}, "disallowed ['src/llama-moe-cache.cpp']"),
+])
+def test_slot_23a_export(tmp_path, changes, error):
+    check_slot_export(tmp_path, 19, changes, error)
 
 
 def upstream_block(path, added=1, deleted=0):

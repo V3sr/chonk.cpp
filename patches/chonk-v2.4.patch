@@ -73626,7 +73626,7 @@ index f1ac0daf4b7f955d211f53f5613496a4d78834b7..9beb6205ba573172ce9f3c24b917937b
          auto n_remaining = [&](uint32_t s) {
              return (uint32_t) (seq_set_map[cur_seq_set[s]].size() - cur_idx[s]);
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index d24aa1adbd6e92df9a83c05b48d51bff427cc08f..bd46bcab2a1e4c2ab448e24943b7a7811aa67071 100644
+index d24aa1adbd6e92df9a83c05b48d51bff427cc08f..49c70b14c1f83998bac80147adf8494a482a0830 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,4 +1,6 @@
@@ -73746,7 +73746,7 @@ index d24aa1adbd6e92df9a83c05b48d51bff427cc08f..bd46bcab2a1e4c2ab448e24943b7a781
  // check that each folded weight in the graph gets its Hadamard transform, and each latent lookup gets the inverse
  // without this check, an arch that skips the transform helpers loads and computes wrong results
  static void llama_verify_hadamard_graph(
-@@ -198,12 +284,31 @@ llama_context::llama_context(
+@@ -198,21 +284,49 @@ llama_context::llama_context(
      }
  
      cparams.n_rs_seq = params.n_rs_seq;
@@ -73781,7 +73781,10 @@ index d24aa1adbd6e92df9a83c05b48d51bff427cc08f..bd46bcab2a1e4c2ab448e24943b7a781
      // TODO: consider a dedicated llm_arch_supports_rs_replay helper for the delta-net architecture list
      // delta-net rollback keeps one state and the inputs of the last ubatch; the gdn op replays the kept tokens before the new ones
      cparams.rs_replay = cparams.n_rs_seq > 0 && (
-@@ -213,6 +318,15 @@ llama_context::llama_context(
+             model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP ||
+-            model.arch == LLM_ARCH_CLOVER_MOE || model.arch == LLM_ARCH_NEMOCHONK ||
++            model.arch == LLM_ARCH_CLOVER_MOE || (model.arch == LLM_ARCH_NEMOCHONK && !hparams.ssm_gdp_compact_state) ||
+             // KDA
              model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
              model.arch == LLM_ARCH_BAILINGMOE3 || model.arch == LLM_ARCH_RAON1_MINI);
  
@@ -139624,10 +139627,10 @@ index 0000000000000000000000000000000000000000..80a4672898e4e6ea7305339088d1750f
 +}
 diff --git a/tests/chonk/test-chonk-trajectory.cpp b/tests/chonk/test-chonk-trajectory.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..3cb40acb0459c8b536273c37c7a96f23799e9c64
+index 0000000000000000000000000000000000000000..417f43f2ee9235d82df3521e17bb6f62e24f49a9
 --- /dev/null
 +++ b/tests/chonk/test-chonk-trajectory.cpp
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,649 @@
 +#define CHONK_TINY_FIXTURES_WITH_LLAMA
 +#include "chonk-tiny-fixtures.h"
 +
@@ -140038,6 +140041,66 @@ index 0000000000000000000000000000000000000000..3cb40acb0459c8b536273c37c7a96f23
 +    std::printf("test_nemochonk_padded_failed_rewind: OK\n");
 +}
 +
++static void test_nemochonk_compact_rollback_parity() {
++    set_env_portable("CHONK_TURBO", "0");
++    set_env_portable("LLAMA_NEMOCHONK_GDP3", "compact");
++    set_env_portable("CHONK_MULTI_SHAPE_GF_CACHE", "0");
++
++    const uint32_t n_vocab = 64u;
++    const uint32_t n_ctx   = 256u;
++    llama_model_ptr nemo = chonk_test::make_tiny_nemochonk_model(n_vocab, n_ctx);
++    assert(nemo != nullptr);
++
++    {
++        llama_context_params cparams = chonk_test::make_tiny_cpu_cparams(n_ctx, 64u, 31u);
++        cparams.n_seq_max = 1;
++        llama_context_ptr ctx(llama_init_from_model(nemo.get(), cparams));
++        assert(ctx != nullptr);
++        assert(llama_n_rs_seq(ctx.get()) == 31u);
++
++        llama_batch_ext_ptr batch(llama_batch_ext_init(ctx.get()));
++        assert(batch != nullptr);
++
++        const std::vector<llama_token> initial = chonk_test::make_deterministic_tokens(20u, n_vocab, 23u);
++        (void) eval_batch_logits(ctx.get(), batch.get(), initial, 0, n_vocab, false);
++
++        const std::vector<llama_token> spec = {
++            static_cast<llama_token>(5u),
++            static_cast<llama_token>(17u),
++            static_cast<llama_token>(29u),
++            static_cast<llama_token>(41u),
++            static_cast<llama_token>(53u),
++        };
++        const std::vector<float> spec_logits = eval_batch_logits(
++                ctx.get(), batch.get(), spec, static_cast<llama_pos>(initial.size()), n_vocab, true);
++        assert(spec_logits.size() == spec.size() * static_cast<size_t>(n_vocab));
++
++        assert(llama_memory_seq_rm(llama_get_memory(ctx.get()), 0, 22, -1));
++
++        const llama_token probe = static_cast<llama_token>((spec[1] + 9u) % n_vocab);
++        const std::vector<float> recovered = eval_batch_logits(
++                ctx.get(), batch.get(), { probe }, 22, n_vocab, true);
++
++        const std::vector<float> ref = fresh_serial_recompute(
++                nemo.get(), initial, { spec[0], spec[1], probe }, n_vocab, n_ctx);
++        const std::vector<float> ref_probe(
++                ref.begin() + static_cast<std::ptrdiff_t>(2u * n_vocab), ref.end());
++
++        assert_logits_parity(ref_probe, recovered, n_vocab, 1e-4f, 1e-6);
++    }
++
++    {
++        llama_context_params cparams2 = chonk_test::make_tiny_cpu_cparams(n_ctx, 64u, 31u);
++        cparams2.n_seq_max = 2;
++        llama_context_ptr ctx2(llama_init_from_model(nemo.get(), cparams2));
++        assert(ctx2 != nullptr);
++        assert(llama_n_rs_seq(ctx2.get()) > 0u);
++    }
++
++    set_env_portable("LLAMA_NEMOCHONK_GDP3", "0");
++    std::printf("test_nemochonk_compact_rollback_parity: OK\n");
++}
++
 +static void test_alternating_replay_widths() {
 +    chonk_test::TinyBailing3Config cfg;
 +    cfg.n_vocab             = 64u;
@@ -140211,6 +140274,7 @@ index 0000000000000000000000000000000000000000..3cb40acb0459c8b536273c37c7a96f23
 +    llama_backend_init();
 +    test_bailing3_csa_residue_rollback_parity();
 +    test_alternating_replay_widths();
++    test_nemochonk_compact_rollback_parity();
 +    test_canonical_live_state_and_tamper_detection();
 +    llama_backend_free();
 +    std::printf("test-chonk-trajectory: ALL PASSED\n");
