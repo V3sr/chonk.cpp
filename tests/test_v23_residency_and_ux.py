@@ -455,10 +455,10 @@ def test_docs_and_installers_give_commands_that_work():
     assert "chonk run nemochonk" in quickstart
     assert "curl.exe -i http://localhost:8080/health" in quickstart
     assert "curl -i http://localhost:8080/health" in quickstart
-    assert "powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version v2.5.1" in quickstart
-    assert "bash install.sh --version v2.5.1" in quickstart
+    assert "powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version v2.6.0" in quickstart
+    assert "bash install.sh --version v2.6.0" in quickstart
     for extension in ("sh", "ps1"):
-        assert f"https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.5.1/scripts/install.{extension}" in quickstart
+        assert f"https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.6.0/scripts/install.{extension}" in quickstart
     assert "](docs/V2_RELEASE_ROADMAP.md#manual-verification)" in quickstart
     guide = (ROOT / "docs/V2_RELEASE_ROADMAP.md").read_text(encoding="ascii")
     verification = guide.split("## Manual verification\n")[1].split("\n## ")[0]

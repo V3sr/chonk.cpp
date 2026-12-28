@@ -33,15 +33,15 @@ Cold / Warm decode in tok/s (RAM follows GPU order). v2.4.1 (3-prompt / 2-prompt
 **Windows (PowerShell)**
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.5.1/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
-powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version v2.5.1
+Invoke-WebRequest https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.6.0/scripts/install.ps1 -UseBasicParsing -OutFile install.ps1 -ErrorAction Stop
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version v2.6.0
 ```
 
 **Linux (Bash)**
 
 ```bash
-curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.5.1/scripts/install.sh &&
-bash install.sh --version v2.5.1
+curl -fLO https://raw.githubusercontent.com/V3sr/chonk.cpp/v2.6.0/scripts/install.sh &&
+bash install.sh --version v2.6.0
 ```
 
 ```bash
@@ -87,7 +87,7 @@ chonk connect openclaw
 - [Model guides](docs/models/README.md) | [Architecture](docs/architecture/README.md) | [Examples](examples/README.md) | [Troubleshooting](docs/troubleshooting.md)
 - <a name="faq-architecture--receipts"></a>[Benchmarks](docs/BENCHMARKS.md) | <a name="multi-user-serving--live-race"></a>[Serving](docs/benchmarks/serving.md) | <a name="quality--fidelity"></a>[Quality](docs/benchmarks/quality.md) | [Receipts](docs/receipts/)
 - <a name="hy41-flash-220b"></a>[Hy4.1](docs/benchmarks/hy41flash.md#hy41-flash-220b) | <a name="nemochonk-95b-and-glm-54-754b"></a>[NemoChonk & GLM](docs/benchmarks/nemochonk.md#nemochonk-95b-and-glm-54-754b) | <a name="nemochonk-95b-q8_0-mxfp4-v20"></a>[Q8_0](docs/benchmarks/nemochonk.md#nemochonk-95b-q8_0-mxfp4-v20) | <a name="nemochonk-pp32k-prefill"></a>[PP32K](docs/benchmarks/nemochonk.md#nemochonk-pp32k-prefill) | <a name="qwen4-35b-a3b-v20"></a>[Qwen4](docs/benchmarks/qwen4.md#qwen4-35b-a3b-v20)
-- <a name="release-history"></a>[Release notes](docs/releases.md) | <a name="whats-new-in-v251"></a>[v2.5.1](docs/releases.md#whats-new-in-v251) | <a name="whats-new-in-v250"></a>[v2.5.0](docs/releases.md#whats-new-in-v250) | <a name="whats-new-in-v242"></a>[v2.4.2](docs/releases.md#whats-new-in-v242) | <a name="v241"></a>[v2.4.1](docs/releases.md#v241) | <a name="v240"></a>[v2.4.0](docs/releases.md#v240) | <a name="v23"></a>[v2.3](docs/releases.md#v23) | <a name="v22"></a>[v2.2](docs/releases.md#v22) | <a name="v21"></a>[v2.1](docs/releases.md#v21)
+- <a name="release-history"></a>[Release notes](docs/releases.md) | <a name="whats-new-in-v260"></a>[v2.6.0](docs/releases.md#whats-new-in-v260) | <a name="whats-new-in-v251"></a>[v2.5.1](docs/releases.md#whats-new-in-v251) | <a name="whats-new-in-v250"></a>[v2.5.0](docs/releases.md#whats-new-in-v250) | <a name="whats-new-in-v242"></a>[v2.4.2](docs/releases.md#whats-new-in-v242) | <a name="v241"></a>[v2.4.1](docs/releases.md#v241) | <a name="v240"></a>[v2.4.0](docs/releases.md#v240) | <a name="v23"></a>[v2.3](docs/releases.md#v23) | <a name="v22"></a>[v2.2](docs/releases.md#v22) | <a name="v21"></a>[v2.1](docs/releases.md#v21)
 
 ### Source builds
 

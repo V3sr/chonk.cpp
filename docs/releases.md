@@ -1,6 +1,14 @@
 # Release history
 
-[Install v2.5.1](../README.md#quickstart) | [Verify an archive](V2_RELEASE_ROADMAP.md#manual-verification) | [Performance by build](benchmarks/README.md)
+[Install v2.6.0](../README.md#quickstart) | [Verify an archive](V2_RELEASE_ROADMAP.md#manual-verification) | [Performance by build](benchmarks/README.md)
+
+## What's New in v2.6.0
+
+This release uses `llama.cpp` base `5090ef28` and engine `2e9fb79b`. See the [full build pins](V2_RELEASE_ROADMAP.md#engine-provenance).
+
+- Fixes the `chonk run nemochonk` startup crash ([#28](https://github.com/V3sr/chonk.cpp/issues/28)) that affected v2.5.0 and v2.5.1 by disabling `rs_replay` when NemoChonk compact GDP snapshots are active.
+- Adds one-command `chonk run deepseek41` for [DeepSeek-V4.1-Flash-1214](models/deepseek41.md) with `--ple --lazy-mode on` for the `Q8_0` Engram table.
+- Adds opt-in NVMe prefill RAM reuse (`CHONK_PREFILL_TIER_SPARSE=1`, off by default) for sparse prefill waves, plus Issue [#7](https://github.com/V3sr/chonk.cpp/issues/7) telemetry logging and Issue [#26](https://github.com/V3sr/chonk.cpp/issues/26) OpenCode client notes.
 
 ## What's New in v2.5.1
 
