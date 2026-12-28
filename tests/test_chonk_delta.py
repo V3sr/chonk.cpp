@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts import check_chonk_delta as delta
 from scripts import chonk_mutants as mutants
@@ -99,9 +100,26 @@ def test_manifest_and_workflow():
             assert set(slot["new_ctests"]) <= set(M["build_targets"])
     workflow = WORKFLOW.read_text(encoding="ascii")
     delta.workflow(workflow, M)
-    assert "--slot 20 --workflow" in workflow
+    assert "--slot 21 --workflow" in workflow
     assert 'CHONK_UNION_EXE="llama_build/bin/test-chonk-bailing3-compat" python3 -B tests/test_chonk_union_direct.py -v' in workflow
     assert "python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json" in workflow
+
+
+def test_engine_asan_server_workflow():
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="ascii"))["jobs"]["engine-asan-server"]
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    for lang in ("C", "CXX"):
+        assert f'-DCMAKE_{lang}_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g1"' in commands
+    for option in ("LLAMA_BUILD_COMMON", "LLAMA_BUILD_TOOLS", "LLAMA_BUILD_SERVER", "LLAMA_BUILD_TESTS"):
+        assert f"-D{option}=ON" in commands
+    assert "-DGGML_CUDA=OFF" in commands and "-DGGML_VULKAN=OFF" in commands
+    assert "build_targets" in commands and "required_ctests" in commands
+    assert any(line.startswith("cmake --build ") and "--target llama-server " in line for line in commands.splitlines())
+    assert "llama-server --help" in commands
+    assert commands.index("test_pack_cpk4.py --emit") < commands.index("ctest --test-dir")
+    assert job["env"]["ASAN_OPTIONS"] == "detect_leaks=0:halt_on_error=1"
+    assert job["env"]["UBSAN_OPTIONS"] == "print_stacktrace=1:halt_on_error=1"
+    assert job["env"]["CUDA_VISIBLE_DEVICES"] == "-1"
 
 
 def test_live_patch_matches_chonk_delta_manifest():
@@ -126,7 +144,9 @@ def test_live_patch_matches_chonk_delta_manifest():
             "a95029d63dfe84bf495c3f6f6deb01326f6c2d2a4cbcbd9350bbb68284435d68": "18",
             "2824ebe26d3846c5f68bb989c0106de33d26b83169ffc45fc0e498286dd576a5": "19",
             "4b2bb1b6e0795235c136e6ea3505c9e6cacec26a01495300086caad9178ea551": "19",
-        }.get(digest, "20")
+            "21aa089e8a71df8ce938b615f8951c80e33a4c1982a37623802ca004fa810fab": "20",
+            "81b5e44767d2beebbe6d2b97f3f61821b1d33a69aecb8adbf493e286d2400364": "20",
+        }.get(digest, "21")
         if slot >= "08":
             check_slot_defaults(PATCH.read_bytes().decode(), slot, ROOT / "chonk_launch.py")
         args = [slot, "--launcher", ROOT / "chonk_launch.py"]
@@ -147,7 +167,15 @@ def test_slot_05_preserves_every_upstream_edit():
             parent = "1fdc8788bab959a4c050fa4dbb91ad28ac16f772"
             prior17 = delta.parse_patch(delta.git("show", f"{parent}:patches/chonk-v2.4.patch", cwd=ROOT))
             paths = M["upstream_allowlist"] + slot16["added_upstream_paths"]
-            slot18, slot19, slot20 = M["slots"][13:16]
+            slot18, slot19, slot20, slot21 = M["slots"][13:17]
+            if slot21["added_engine_files"][0] in files:
+                prior20 = delta.parse_patch(
+                    delta.git("show", "c4fdf1661aea384df4021a1667e84049a1b6c2e6:patches/chonk-v2.4.patch", cwd=ROOT)
+                )
+                stats = delta.patch_stats(prior20, files, paths + slot19["added_upstream_paths"],
+                                          base_repo=base_repo, base_commit=M["base_commit"])
+                delta.check_budget(stats, slot21)
+                files = prior20
             if slot20["added_engine_files"][0] in files:
                 prior19 = delta.parse_patch(
                     delta.git("show", "75c6a5afa4503dd51bc571715d2c32427eec461d:patches/chonk-v2.4.patch", cwd=ROOT)
@@ -719,9 +747,9 @@ def test_slot_19_export(tmp_path, changes, error):
 def test_slot_20_manifest():
     prior = MANIFEST.read_bytes().split(b'  "slots": [\n', 1)[1].split(b',\n    {\n      "slot": "20"', 1)[0]
     assert hashlib.sha256(prior).hexdigest() == "6250831e0e8f96049713bb79d19608564b8000376b94a87e10fcc40da11c0045"
-    slot = M["slots"][-1]
+    slot = M["slots"][15]
     assert slot["slot"] == "20" and slot["milestone"] == "v2.5.1"
-    assert (len(delta.upstream_paths(M, M["slots"])), slot["running_added_count"]) == (109, 225)
+    assert (len(delta.upstream_paths(M, M["slots"][:16])), slot["running_added_count"]) == (109, 225)
     assert slot["added_engine_files"] == [
         "src/chonk/prefill-mixed-banks.h",
         "tests/chonk/test-chonk-prefill-mixed-banks.cpp",
@@ -742,6 +770,33 @@ def test_slot_20_manifest():
 ])
 def test_slot_20_export(tmp_path, changes, error):
     check_slot_export(tmp_path, 15, changes, error)
+
+
+def test_slot_21_manifest():
+    prior = MANIFEST.read_bytes().split(b'  "slots": [\n', 1)[1].split(b',\n    {\n      "slot": "21"', 1)[0]
+    assert hashlib.sha256(prior).hexdigest() == "db1bf1f96f2a68a3b1ee3ad15781dbd020be4add496e7f868030d66c75f33bdc"
+    slot = M["slots"][-1]
+    assert slot["slot"] == "21" and slot["milestone"] == "v2.6"
+    assert (len(delta.upstream_paths(M, M["slots"])), slot["running_added_count"]) == (109, 226)
+    assert slot["added_engine_files"] == ["src/chonk/moe-stats-guard.h"]
+    assert slot["new_ctests"] == slot["flags"] == slot["required_receipts"] == []
+    assert "test-chonk-issue7-fixes" in M["required_ctests"]
+    assert (slot["max_upstream_files"], slot["max_upstream_add"], slot["max_upstream_del"]) == (2, 52, 38)
+    assert slot["allowed_upstream_paths"] == ["src/llama-moe-cache.cpp", "tools/server/server-context.cpp"]
+    assert slot["upstream_file_budgets"] == {
+        "src/llama-moe-cache.cpp": {"add": 51, "del": 37},
+        "tools/server/server-context.cpp": {"add": 1, "del": 1},
+    }
+
+
+@pytest.mark.parametrize("changes,error", [
+    ({"src/llama-moe-cache.cpp": (51, 37), "tools/server/server-context.cpp": (1, 1)}, None),
+    ({"src/llama-moe-cache.cpp": (52, 37)}, "llama-moe-cache.cpp: +52/-37"),
+    ({"tools/server/server-context.cpp": (1, 2)}, "server-context.cpp: +1/-2"),
+    ({"src/CMakeLists.txt": (1, 0)}, "disallowed ['src/CMakeLists.txt']"),
+])
+def test_slot_21_export(tmp_path, changes, error):
+    check_slot_export(tmp_path, 16, changes, error)
 
 
 def upstream_block(path, added=1, deleted=0):

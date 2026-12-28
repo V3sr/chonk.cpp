@@ -114,6 +114,12 @@ Add a provider to `opencode.json`:
 
 Set `limit.context` to the per-slot context (`-c` divided by `-np`).
 
+If you see a Jinja error about alternating roles, check the message history. Some chat templates, including NemoChonk's, reject two user turns in a row or a user turn immediately after a tool result.
+
+Keep the `/v1` base URL above. Send the assistant's tool calls, the matching tool results, and the assistant's continuation in that order before the next user turn. If OpenCode sends them out of order, report the bug to OpenCode.
+
+If you have a trusted template that allows this sequence, pass `--chat-template-file path/to/template.jinja` directly to `llama-server`.
+
 ## Continue
 
 Add the model to `~/.continue/config.yaml`:

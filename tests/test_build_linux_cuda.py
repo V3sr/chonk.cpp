@@ -21,7 +21,7 @@ BUILD_LINUX_SH = ROOT / "scripts" / "build_linux_cuda.sh"
 PINNED_SHA = "5090ef2882aa8c665218b633b840ef48afd186c0"
 RELEASE_ARCHS = "75;80;86;89;120a-real"
 PATCH = ROOT / "patches" / "chonk-v2.4.patch"
-ENGINE_COMMIT = "10175ab626a2d9ae41f9575f61c7a35217e3f72d"
+ENGINE_COMMIT = "8989d0cb02c59a7962dc75fbb92a0eb6d81d4fe2"
 # Every version flag older commands may use. All of them build the one engine patch.
 DEPRECATED_FLAGS = ("--v1.2", "--v2", "--v2.0", "--v2.1", "--v2.2")
 VERSION_FLAGS = (*DEPRECATED_FLAGS, "--v2.3", "--v2.4", "--low-ram")

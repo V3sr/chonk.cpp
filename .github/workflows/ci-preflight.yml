@@ -105,7 +105,7 @@ jobs:
       - name: Check engine delta, test inventory and launcher defaults
         shell: bash
         run: |
-          python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json --patch patches/chonk-v2.4.patch --slot 20 --workflow .github/workflows/ci-preflight.yml --launcher chonk_launch.py
+          python3 scripts/check_chonk_delta.py --manifest scripts/chonk_delta.json --patch patches/chonk-v2.4.patch --slot 21 --workflow .github/workflows/ci-preflight.yml --launcher chonk_launch.py
 
       - name: Run CPU-only test suite
         shell: bash
@@ -238,6 +238,74 @@ jobs:
               raise SystemExit(f"CTest missing {expected - actual}, unexpected {actual - expected}, skipped {skipped}")
           PY
           CHONK_UNION_EXE="llama_build/bin/test-chonk-bailing3-compat" python3 -B tests/test_chonk_union_direct.py -v
+          ccache -s
+
+  engine-asan-server:
+    name: Engine ASan/UBSan & CPU Server (Linux)
+    runs-on: ubuntu-24.04
+    env:
+      CUDA_VISIBLE_DEVICES: "-1"
+      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: "2G"
+      CCACHE_COMPRESS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CPU build tools
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build ccache cmake g++ liburing-dev
+
+      - name: Cache sanitized CPU objects
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-cpu-asan-server-${{ env.LLAMA_CPP_BASE_SHA }}-${{ hashFiles('patches/chonk-v2.4.patch') }}
+          restore-keys: |
+            ccache-cpu-asan-server-${{ env.LLAMA_CPP_BASE_SHA }}-
+
+      - name: Fetch pinned llama.cpp and apply chonk patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init llama_src
+          git -C llama_src fetch --depth 1 https://github.com/ggml-org/llama.cpp.git "${LLAMA_CPP_BASE_SHA}"
+          git -C llama_src checkout --detach FETCH_HEAD
+          git -C llama_src apply --whitespace=error "${GITHUB_WORKSPACE}/patches/chonk-v2.4.patch"
+
+      - name: Build and test the CPU server and chonk targets under ASan and UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S llama_src -B llama_build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g1" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g1" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DBUILD_SHARED_LIBS=OFF \
+            -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON
+          targets=$(python3 -c 'import json; print(*json.load(open("scripts/chonk_delta.json"))["build_targets"])')
+          read -ra targets <<< "$targets"
+          cmake --build llama_build -j "$(nproc)" --target llama-server "${targets[@]}"
+          llama_build/bin/llama-server --help
+          python3 -B tests/test_pack_cpk4.py --emit llama_build/cpk4-fixtures
+          tests=$(python3 -c 'import json; print("|".join(json.load(open("scripts/chonk_delta.json"))["required_ctests"]))')
+          ctest --test-dir llama_build --output-on-failure --no-tests=error -R "^($tests)$" \
+            --output-junit "${GITHUB_WORKSPACE}/chonk-asan.xml"
+          python3 - <<'PY'
+          import json, xml.etree.ElementTree as ET
+          required = json.load(open("scripts/chonk_delta.json"))["required_ctests"]
+          cases = ET.parse("chonk-asan.xml").findall(".//testcase")
+          actual = [case.get("name") for case in cases]
+          skipped = [case.get("name") for case in cases if case.find("skipped") is not None or case.get("status") == "disabled"]
+          if sorted(actual) != sorted(required) or skipped:
+              raise SystemExit(f"CTest missing {set(required) - set(actual)}, unexpected {set(actual) - set(required)}, skipped {skipped}")
+          PY
           ccache -s
 
   windows-installer-ps51:

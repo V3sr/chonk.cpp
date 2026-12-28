@@ -1176,6 +1176,34 @@
         "CHONK_PREFILL_STREAM_MIXED"
       ],
       "required_receipts": []
+    },
+    {
+      "slot": "21",
+      "milestone": "v2.6",
+      "max_upstream_files": 2,
+      "max_upstream_add": 52,
+      "max_upstream_del": 38,
+      "allowed_upstream_paths": [
+        "src/llama-moe-cache.cpp",
+        "tools/server/server-context.cpp"
+      ],
+      "upstream_file_budgets": {
+        "src/llama-moe-cache.cpp": {
+          "add": 51,
+          "del": 37
+        },
+        "tools/server/server-context.cpp": {
+          "add": 1,
+          "del": 1
+        }
+      },
+      "added_engine_files": [
+        "src/chonk/moe-stats-guard.h"
+      ],
+      "running_added_count": 226,
+      "new_ctests": [],
+      "flags": [],
+      "required_receipts": []
     }
   ]
 }
