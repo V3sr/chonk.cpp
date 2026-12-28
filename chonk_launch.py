@@ -410,6 +410,7 @@ class LaunchPlan:
     model_variant: str | None = None
     notes: tuple[str, ...] = ()
     residency: ResidencyPlan | None = None
+    host_table_lazy: bool = False
 
 
 def detect_os(override: str = "auto") -> str:
@@ -2701,6 +2702,8 @@ def _has_speculation(cmd: list[str], env: dict[str, str]) -> bool:
 
 def _child_env(plan: LaunchPlan) -> dict[str, str]:
     env = os.environ.copy()
+    if plan.host_table_lazy:
+        env.pop("CHONK_QWEN4_HOST_PLE", None)
     blocked = set(SPEC_ENV_VARS + PERF_ENV_VARS)
     if _has_speculation(plan.cmd, env):
         blocked.add("LLAMA_ARG_MOE_CACHE_CPU_SHARE")
@@ -2720,6 +2723,10 @@ def _child_env(plan: LaunchPlan) -> dict[str, str]:
 
 def validate_launch_plan(plan: LaunchPlan) -> None:
     """Fail closed if any rejected/drifting knob or unsafe combination appears."""
+    if plan.host_table_lazy:
+        modes = [v for k, v in zip(plan.cmd, plan.cmd[1:]) if k in ("-lm", "--load-mode")]
+        if modes != ["mmap"]:
+            raise LaunchConfigError("Lazy --ple requires mmap. Remove -lm none or --load-mode none.")
     if plan.env.get("LLAMA_MMVQ_MXFP4_REUSE", "0") != "0":
         raise LaunchConfigError("LLAMA_MMVQ_MXFP4_REUSE must stay '0'")
 
@@ -2980,6 +2987,7 @@ def create_launch_plan(
     force_host_tier: bool = False,
     quant_tag: str = "",
     managed_draft: ManagedDraftSpec | None = None,
+    host_table_lazy: bool = False,
 ) -> LaunchPlan:
     os_name = detect_os(os_override)
     eff_backend = backend.strip().lower()
@@ -3208,11 +3216,13 @@ def create_launch_plan(
             # Other models keep -lm none when a size is unknown. Disk streaming keeps its own way to read.
             auto_load_mode, nvme_stream = pick_large_moe_memory(
                 model_file_bytes(model), available_ram_bytes, unknown="none")
+    if host_table_lazy:
+        auto_load_mode = "mmap"
     if preset is not None:
         if not (disk_stream or pin_experts) and profile.use_cmoe:
             if preset == "low-ram":
                 disk_stream = True
-            elif eff_family != "glm-loop" and auto_load_mode != "auto":
+            elif eff_family != "glm-loop" and auto_load_mode == "none":
                 mode = pick_low_ram_mode(profile, model=model, draft=draft, available_bytes=available_ram_bytes)
                 disk_stream = mode == "disk-stream"
                 pin_experts = mode == "pin-experts"
@@ -3387,6 +3397,8 @@ def create_launch_plan(
             f"[chonk] --moe-cache-host-mib {eff_moe_cache_host_mib}: dynamic host-RAM expert cache budget "
             "(for >RAM models like GLM-5.4 or Hy4.1-flash). Needs a v2.4.0 engine."
         )
+    if host_table_lazy and eff_backend == "vulkan":
+        cmd.extend(["-lm", "mmap"])
     rejected_off = {k: "OFF" for k in REJECTED_CLI_FLAGS}
     rejected_off["LLAMA_MMVQ_MXFP4_REUSE"] = "0"
     plan = LaunchPlan(
@@ -3402,6 +3414,7 @@ def create_launch_plan(
         model_variant=variant.name if variant else None,
         notes=tuple(notes),
         residency=residency,
+        host_table_lazy=host_table_lazy,
     )
     validate_launch_plan(plan)
     return plan
@@ -4093,6 +4106,8 @@ def plan_to_dict(
         payload["model_variant"] = plan.model_variant
     if plan.notes:
         payload["notes"] = list(plan.notes)
+    if plan.host_table_lazy:
+        payload["host_table_lazy"] = True
     if plan.residency is not None:
         payload["residency"] = asdict(plan.residency)
     if host_sample is not None:
@@ -4424,6 +4439,8 @@ def check_host_ram(
     if plan.env.get("LLAMA_MOE_CACHE_WILLNEED") == "1" or ("-lm", "auto") in zip(plan.cmd, plan.cmd[1:]):
         return None
     pin_experts = plan.env.get("LLAMA_MOE_PIN_EXPERTS") == "1"
+    if plan.host_table_lazy and not pin_experts:
+        return None
     required = estimate_host_ram_bytes(
         plan.profile,
         model=model,
@@ -4464,7 +4481,7 @@ COMMAND_HELP = """commands (optional, all flags above also work with them):
   connect CLIENT            print local settings for claude-code, cursor or openclaw
   clients NAME              print settings for openwebui, cline, claude-code or openai
 
-MODEL is nemochonk, nemo422b, qwen4, cascade3, ornith15, glm47flash, glm54, hy41flash, ling33, or a Hugging Face owner/repo.
+MODEL is nemochonk, nemo422b, qwen4, cascade3, ornith15, glm47flash, glm54, hy41flash, ling33, deepseek41, or a Hugging Face owner/repo.
 Add :QUANT to pick a file, for example: run qwen4:Q6_K
 Use --engine auto|cuda-native|llama to select the server engine (default: auto).
 """
@@ -4475,16 +4492,10 @@ _SOURCE_REPO_RE = re.compile(r"\w[\w.-]*/\w[\w.-]*", re.ASCII)
 _REVISION_RE = re.compile(r"[0-9a-f]{40}", re.ASCII)
 # Files next to a model that are not the model. A quant tag alone would match some of them.
 _COMPANION_RE = re.compile(
-    r"mmproj|imatrix|(^|/)(mtp-|dflash|dfly|draft|eagle3|adapters/|lora)|[-_.]draft[-_.]|[-_.]dfly|(?:^|[-_./])(?:dspark|dflash-?2?)(?=[-_./]|$)",
+    r"mmproj|imatrix|(^|/)(mtp-|dflash|dfly|draft|eagle3|adapters/|lora)|[-_.]draft[-_.]|[-_.]dfly|(?:^|[-_./])(?:engram|dspark|dflash-?2?)(?=[-_./]|$)",
     re.IGNORECASE,
 )
 _SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})(?=\.gguf$)", re.IGNORECASE)
-PENDING_MODEL_ALIASES: frozenset[str] = frozenset({
-    "deepseek41",
-    "deepseekv41",
-    "deepseekv41flash",
-    "deepseek41flash",
-})
 
 
 @dataclass(frozen=True)
@@ -4517,6 +4528,32 @@ class ModelPack:
     auto_draft: bool = True
     aliases: tuple[str, ...] = ()
     managed_draft: ManagedDraftSpec | None = None
+    host_table_lazy: bool = False
+    pinned_listing: tuple[HubFile, ...] = ()
+
+
+def _deepseek41_pack() -> ModelPack:
+    stem = "DeepSeek-V4.1-Flash-1214"
+    revision = "9fb192567de47aa12c0325b98b49d44901d41903"
+    shards = tuple(
+        HubFile(f"{stem}-IQ2_XS-Q6p-{i:05d}-of-00004.gguf", size, digest, "IQ2_XS", revision=revision)
+        for i, (size, digest) in enumerate((
+            (43873019456, "6ed8a8fd765b475dd26b9d970046cba9b508237a43de5b28d40c597c1e0261ee"),
+            (43738638688, "8685f61bb9d07416c3daaecdaa5fed8f49f98c92076b3bf24cb3fa99459e1c4a"),
+            (44970688288, "ac7a5411697405a033972c845d489c8fcc302c018b00b2907acdfb8e9934081e"),
+            (42660027360, "f9445f20cde9e2d56280fa1daf2ea75e3a3d26ed8c5574f829734792b884c0f9"),
+        ), 1)
+    )
+    table = HubFile(f"{stem}-engram-Q8_0.gguf", 208902736768,
+                    "a74221a41a6b48e4e474c3c414f2faaa2afdbd68e023a257803bd0b3e76d940c", revision=revision)
+    draft = HubFile(f"{stem}-DSpark-Q4_K_M.gguf", 8153296032,
+                    "9c58fa97d7659ae01d073c628a41d735b5785fba330bc3bd1fd59a351369369b", revision=revision)
+    return ModelPack(
+        "deepseek41", f"V3sr/{stem}-chonk-GGUF", (), default_quant="IQ2_XS",
+        aliases=("deepseekv41", "deepseek41flash", "deepseekv41flash"),
+        host_table=table, host_table_lazy=True, auto_draft=False, draft=HubFile(draft.name),
+        pinned_listing=(*shards, table, draft),
+    )
 
 
 # Sizes and SHA-256 values match the README tables. The host table hash comes from the Hub.
@@ -4607,6 +4644,7 @@ MODEL_PACKS: tuple[ModelPack, ...] = (
         aliases=("ling-3.3", "ling-3.3-flash", "ling33flash"),
         managed_draft=ManagedDraftSpec("bailingmoe3", "dflash", "draft-dspark", "markov_w1.weight", 5),
     ),
+    _deepseek41_pack(),
 )
 
 
@@ -4627,6 +4665,7 @@ class HubModel:
     notes: tuple[str, ...] = ()
     models_root: Path | None = None
     managed_draft: ManagedDraftSpec | None = None
+    host_table_lazy: bool = False
 
     def all_files(self) -> tuple[HubFile, ...]:
         return self.files + tuple(f for f in (self.host_table, self.draft) if f is not None)
@@ -4657,13 +4696,27 @@ class HubModel:
 
     def finish_plan(self, plan: LaunchPlan) -> LaunchPlan:
         env, cmd = {**plan.env, **dict(self.files[0].env)}, list(plan.cmd)
-        if self.host_table is not None:
+        if self.host_table_lazy:
+            if not self.host_table or "," in str(self.path(self.host_table)):
+                raise LaunchConfigError("Lazy --ple requires an Engram path without commas. Choose another --models-dir.")
+            if {"--ple", "--shard", "--lazy-mode"} & set(cmd):
+                raise LaunchConfigError("The DeepSeek pack already supplies --ple and --lazy-mode.")
+            env.pop("CHONK_QWEN4_HOST_PLE", None)
+            cmd += ["--ple", _target_path(self.path(self.host_table), plan.os_name), "--lazy-mode", "on"]
+            if self.draft:
+                if ("--spec-type", "draft-dspark") not in zip(cmd, cmd[1:]):
+                    raise LaunchConfigError("The DeepSeek DSpark draft requires --spec-type draft-dspark.")
+                cmd[cmd.index("--spec-draft-model")] = "-md"
+        elif self.host_table is not None:
             # README recipe for these files: the table stays in RAM, the input embeddings go to the GPU.
             env["CHONK_QWEN4_HOST_PLE"] = "1"
             device = "CUDA0" if plan.backend == "cuda" else "Vulkan0"
             cmd += ["--ple", _target_path(self.path(self.host_table), plan.os_name),
                     "-ot", f"per_layer_token_embd=CPU,token_embd.weight={device}"]
-        return replace(plan, env=env, cmd=cmd)
+        result = replace(plan, env=env, cmd=cmd, host_table_lazy=self.host_table_lazy)
+        if self.host_table_lazy:
+            validate_launch_plan(result)
+        return result
 
     def to_dict(self) -> dict[str, Any]:
         entries: list[dict[str, Any]] = []
@@ -4683,6 +4736,7 @@ class HubModel:
         return {
             "repo": self.repo, "quant": self.quant, "folder": str(self.folder), "notes": list(self.notes),
             "files": entries,
+            **({"host_table_lazy": True} if self.host_table_lazy else {}),
         }
 
     def describe(self) -> str:
@@ -4873,7 +4927,7 @@ def run_preflight_diagnostics(h, p, *, strict_pin=False, allow_slow_disk=False,
     return issues
 
 
-def render_3line_memory_plan(h, p, root, cache="off"):
+def render_3line_memory_plan(h, p, root, cache="off", *, host_table_lazy=False):
     def clean(value, n):
         text = re.sub(r"[^ -~]", "?", value)
         return text if len(text) <= n else text[:n-3] + "..."
@@ -4881,12 +4935,16 @@ def render_3line_memory_plan(h, p, root, cache="off"):
     name, tag = clean(p.model.name, 24), clean(p.sku, 14)
     first = f"[chonk] Model : {name} -> {tag} ({p.weights:.1f} GiB) | {p.reason}"
     engine = "UMA zero-copy" if h.uma else "RAM-resident"
+    if host_table_lazy:
+        engine = "disk-backed Engram"
     if p.spill:
         engine = {True: "direct I/O", False: "buffered", None: "auto I/O"}[p.direct]
     medium = "NVMe" if h.bus == "nvme" else "Disk"
     tiers = f"UMA {p.gpu:.1f}/{h.vram:g}G" if h.uma else (
         f"VRAM {p.gpu:.1f}/{h.vram:.0f}G | RAM {p.host:.1f}/{h.ram:.0f}G")
     second = f"[chonk] Memory: {tiers} | {medium} {p.spill:.1f}G ({engine}, ~{p.hit}% hit)"
+    if host_table_lazy:
+        second = f"[chonk] Memory: {tiers} | expert spill {p.spill:.1f}G ({engine})"
     route = " /v1 + /v1/messages" if len(root) <= 23 and len(h.tune) <= 11 and cache == "off" else ""
     last = f"[chonk] API   : {clean(root, 35)}{route} | Cache: {clean(cache, 12)} | Tune: {clean(h.tune, 14)}"
     return [clean(line, 96) for line in (first, second, last)]
@@ -5084,7 +5142,7 @@ def _direct_off(args):
         for k in ("LLAMA_MOE_CACHE_DIRECT_IO", "CHONK_NVME_DIRECT_DECODE")))
 
 
-def _run_quant(args, pack, repo, folder, quant, listing):
+def _run_quant(args, pack, repo, folder, quant, listing, *, draft=None):
     if args.command != "run" or args.backend != "cuda" or args.print_client_config:
         return None
     model = RUN_MODELS.get(pack.alias) if pack else None
@@ -5111,6 +5169,8 @@ def _run_quant(args, pack, repo, folder, quant, listing):
     tier = classify_vram_tier(h.vram, args.vram_tier, small_tiers=True)
     ctx = args.ctx or (_LONG_CTX[tier] if args.preset == "long-ctx" else _PRESET_CTX[tier][0])
     model = replace(model, state=model.state * ctx / 16384)
+    if draft and draft.size:
+        model = replace(model, extra_gpu=model.extra_gpu + draft.size / GIB)
     sizes = {key: max(size - model.trunk, 0) if size else model.params * 1e9 * RUN_BPW[key] / (8 * GIB)
              for key, size in options.items()}
     tag = quant.upper() if quant else None
@@ -5144,7 +5204,11 @@ def _local_memory(args, plan, hub):
     fixed = (res.kv_mib + res.index_mib + res.recurrent_mib + res.draft_mib + res.compute_mib) / 1024 if res else (
         sum(state) / 1024 if state else preview[1].model.state if preview else 0)
     host = (read_gguf_host_table_bytes(args.model) or 0) / GIB
-    if hub and hub.host_table:
+    if hub and hub.host_table_lazy:
+        host = RUN_MODELS["deepseek41"].extra_host
+        if not res and args.draft:
+            fixed += (_draft_mib(args.draft, ctx) or 0) / 1024
+    elif hub and hub.host_table:
         host = max(host, (hub.host_table.size or 0) / GIB)
     m = RunModel(preview[1].model.name if preview else args.model.stem, 0, (weights - routed) / GIB, fixed, 0, host)
     h = _run_facts(args, args.model)
@@ -5332,11 +5396,6 @@ def resolve_hub_model(spec: str, args: argparse.Namespace, *, offline: bool) -> 
     text = re.sub(r"^(https?://)?(huggingface\.co|hf\.co)/", "", spec.strip()).rstrip("/")
     name, _, quant = text.partition(":")
     norm_name = re.sub(r"[-_.]", "", name.lower())
-    if "/" not in name and norm_name in PENDING_MODEL_ALIASES:
-        raise LaunchConfigError(
-            f"model pack '{name}' is not published yet (repository is not publicly available). "
-            "Use -m <local.gguf> or -hf OWNER/REPO:QUANT once published."
-        )
     pack = alias_lookup.get(norm_name) if "/" not in name else None
     match = _HF_REPO_RE.fullmatch(f"{pack.repo}:{quant}" if pack and quant else pack.repo if pack else text)
     if match is None:
@@ -5345,6 +5404,8 @@ def resolve_hub_model(spec: str, args: argparse.Namespace, *, offline: bool) -> 
     repo, quant = match.group(1), match.group(2) or ""
     pack = pack or next((p for p in MODEL_PACKS if p.repo.lower() == repo.lower()), None)
     repo = pack.repo if pack else repo
+    if getattr(args, "load_mode", None) and not (pack and pack.host_table_lazy):
+        raise LaunchConfigError("Explicit -lm mmap is only supported for the DeepSeek 4.1 pack")
     models_root = _models_dir(args)
     folder = models_root.joinpath(*repo.split("/"))
     draft: HubFile | None = None
@@ -5356,6 +5417,27 @@ def resolve_hub_model(spec: str, args: argparse.Namespace, *, offline: bool) -> 
             else:
                 draft = pack.draft
     managed_draft = pack.managed_draft if pack is not None and draft is not None else None
+    if pack and pack.pinned_listing:
+        if quant and quant.upper() not in ("IQ2_XS", "IQ2_XS-Q6P"):
+            raise LaunchConfigError(f"{repo} does not offer {quant}. Choose IQ2_XS or IQ2_XS-Q6p.")
+        if "," in str(folder):
+            raise LaunchConfigError("Lazy --ple cannot use paths containing commas. Choose another --models-dir.")
+        listing = list(pack.pinned_listing)
+        files, tag = _select_hub_files(repo, pack.default_quant, listing, split_ok=False)
+        if draft:
+            matches = [f for f in listing if f.name == draft.name]
+            if len(matches) != 1:
+                raise LaunchConfigError(f"Expected exactly one pinned draft named {draft.name}")
+            draft = matches[0]
+        hub = HubModel(repo, tag, folder, files, draft, pack.host_table, models_root=models_root,
+                       host_table_lazy=pack.host_table_lazy)
+        if pack.host_table_lazy and listing.count(pack.host_table) != 1:
+            raise LaunchConfigError(f"{repo} requires exactly one pinned Engram.")
+        if any(not f.size or not f.sha256 or not f.revision or f.revision != files[0].revision
+               for f in hub.all_files()):
+            raise LaunchConfigError(f"{repo} requires complete sizes, SHA-256 and a single pinned revision.")
+        _run_quant(args, pack, repo, folder, tag if quant else "", files, draft=draft)
+        return hub
     if pack and pack.files:
         known = _pick_pack_file(pack, quant) if quant else pack.files[0]
         if known is not None:
@@ -5506,7 +5588,7 @@ def _hub_listing(repo: str, *, revision: str = "main") -> list[HubFile]:
 def free_host_ram(hub: HubModel | None) -> int | None:
     """Free RAM for the model, after the host table that some packs keep there."""
     free = read_mem_available_bytes()
-    if free is None or hub is None or hub.host_table is None:
+    if free is None or hub is None or hub.host_table is None or hub.host_table_lazy:
         return free
     return max(0, free - (hub.host_table.size or 0))
 
@@ -5527,7 +5609,7 @@ def _download_fit(hub, plan, memory):
     h, p = memory or (None, None)
     files = hub.all_files()
     total = sum(f.size for f in files) if all(f.size is not None for f in files) else None
-    ram = f"{h.available:.2f} GiB" if h else _gib(free_host_ram(hub))
+    ram = f"{h.available:.2f} GiB" if h else _gib(None if hub.host_table_lazy else free_host_ram(hub))
     cmd = plan.cmd
     host = cmd[cmd.index("--moe-cache-host-mib") + 1] if "--moe-cache-host-mib" in cmd else _host_tier_env()
     tier = "off" if not host or host == "0" else f"{host} MiB" if host.isdecimal() else host
@@ -5550,6 +5632,13 @@ def _download_fit(hub, plan, memory):
     elif p and not p.spill and mode == "auto":
         io = "pinned"
     reason = p.reason if p else ("catalog selection" if hub.files[0].tag else "repository selection")
+    if hub.host_table_lazy:
+        backbone = sum(f.size for f in hub.files)
+        draft = _gib(hub.draft.size) if hub.draft else "local" if "--spec-draft-model" in cmd else "off"
+        return (f"[chonk] Fit: {hub.quant}-Q6p | {_gib(backbone)} backbone | {_gib(hub.host_table.size)} disk-backed Engram"
+                f" | draft {draft} | download {_gib(total)} + 1 GiB reserve | RAM {ram} available"
+                f" | provisional 32 GiB host allowance | HostTier {tier} | expert I/O {io}"
+                " | speed and minimum RAM are unmeasured")
     return (f"[chonk] Fit: {hub.quant} | download {_gib(total)} | RAM {ram} available | "
             f"HostTier {tier} | I/O {io} | {reason}")
 
@@ -5570,8 +5659,10 @@ def preflight_download(hub: HubModel, plan: LaunchPlan) -> None:
     for folder, need in needs_by_fs.values():
         free = _free_disk(folder)
         if need and free < need + GIB:
+            reserve = " + 1 GiB reserve" if hub.host_table_lazy else ""
             raise LaunchConfigError(
-                f"not enough disk space in {folder}: the download needs {_gib(need)}, {_gib(free)} is free. Pass --models-dir.")
+                f"not enough disk space in {folder}: the download needs {_gib(need)}{reserve}, "
+                f"{_gib(free)} is free. Pass --models-dir.")
 
 
 def _part_path(path: Path) -> Path:
@@ -5863,6 +5954,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Cross-platform chonk.cpp launcher (Linux + Windows, 8GB-96GB CUDA & 12GB Vulkan).",
         epilog=COMMAND_HELP, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    p.add_argument("-lm", "--load-mode", choices=("mmap",), help="Lazy --ple for DeepSeek 4.1 requires mmap")
     p.add_argument("words", nargs="*", metavar="COMMAND", help="Optional: run, serve, doctor, clients or connect (see below)")
     p.add_argument("-hf", "-hfr", "--hf-repo", dest="hf_repo", default=None, metavar="REPO[:QUANT]",
                    help="Same as the run command: download a GGUF from Hugging Face if needed, then start it")
@@ -6069,6 +6161,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args.engine_explicit = args.engine is not None
     args.engine = args.engine or "auto"
     _apply_command(p, args)
+    if args.load_mode and not args.hub_spec:
+        p.error("Explicit -lm mmap is only supported for the DeepSeek 4.1 pack")
     if args.ram_gib is not None or args.sm is not None:
         if args.command != "run" or not args.dry_run:
             p.error("--ram-gib and --sm require run --dry-run")
@@ -6151,6 +6245,7 @@ def _plan_from_args(args: argparse.Namespace, hub: HubModel | None) -> LaunchPla
         force_host_tier=args.force_host_tier,
         quant_tag=hub.quant if hub is not None else "",
         managed_draft=hub.managed_draft if hub is not None else None,
+        host_table_lazy=bool(hub and hub.host_table_lazy),
     )
     return plan if hub is None else hub.finish_plan(plan)
 
@@ -6619,13 +6714,18 @@ def main(argv: list[str] | None = None) -> int:
     include_engine = bool(getattr(args, "engine_explicit", False)) or isinstance(plan, NativePlan)
     payload = plan_to_dict(plan, decision=decision, include_engine=include_engine)
     if memory:
-        lines = render_3line_memory_plan(*memory, client_base_url(args.host, args.port))
+        lines = render_3line_memory_plan(*memory, client_base_url(args.host, args.port),
+                                         host_table_lazy=plan.host_table_lazy)
         payload["memory_plan"] = lines
         payload["memory_estimate"] = asdict(memory[1])
     if client_config is not None:
         payload["client_config"] = client_config
     if hub is not None:
         payload["download"] = hub.to_dict()
+        if hub.host_table_lazy:
+            payload["download"]["fit"] = _download_fit(hub, plan, memory)
+            if plan_only and not args.json:
+                print(payload["download"]["fit"], file=sys.stderr)
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

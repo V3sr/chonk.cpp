@@ -152,12 +152,132 @@ def test_dry_cli(capsys, model, ram, sm, expected):
     assert expected in data["cmd"][data["cmd"].index("-m") + 1]
 
 
-def test_unpublished_and_invalid(capsys):
-    assert cl.main(["run", "deepseek-v4.1", "--dry-run", "--ram-gib", "512"]) == 2
-    assert "not published" in capsys.readouterr().err
+def test_unknown_and_invalid(capsys):
+    assert cl.main(["run", "unknown-alias", "--dry-run", "--ram-gib", "512"]) == 2
+    assert "unknown model" in capsys.readouterr().err
     for flags in (["--ram-gib", "1"], ["--dry-run", "--ram-gib", "nan"], ["--dry-run", "--sm", "-1"]):
         with pytest.raises(SystemExit):
             cl.parse_args(["run", "ling33", *flags])
+
+
+@pytest.mark.parametrize("quant", [NV, MX, M, "Q8_0", "Q6p", "Q4_K_M"])
+@pytest.mark.parametrize("offline", [True, False])
+def test_deepseek_rejects_quant_before_fetch(quant, offline):
+    spec = f"deepseek41:{quant}"
+    with pytest.raises(cl.LaunchConfigError, match="IQ2_XS"):
+        cl.resolve_hub_model(spec, cl.parse_args(["run", spec]), offline=offline)
+
+
+@pytest.mark.parametrize("mode", ["-lm", "--load-mode"])
+def test_deepseek_rejects_unmapped(mode, capsys):
+    with pytest.raises(SystemExit):
+        cl.parse_args(["run", "deepseek41", mode, "none"])
+    assert "mmap" in capsys.readouterr().err
+
+
+def test_deepseek_comma_path_before_fetch(capsys):
+    assert cl.main(["run", "deepseek41", "--models-dir", "a,b"]) == 2
+    assert "comma" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("system", ["windows", "linux"])
+@pytest.mark.parametrize("draft,total", [(False, 384145110560), (True, 392298406592)])
+def test_deepseek_online_and_preview(monkeypatch, system, draft, total):
+    facts = replace(WIN if system == "windows" else LINUX, ram=64, available=56, direct=None)
+    monkeypatch.setattr(cl, "_run_facts", lambda *_: facts)
+    monkeypatch.setattr(cl, "read_mem_available_bytes", lambda: 56 * cl.GIB)
+    args = cl.parse_args(["run", "deepseek41", "--os", system, "--dry-run"] + (["--force-draft"] if draft else []))
+    hub = cl.resolve_hub_model(args.hub_spec, args, offline=False)
+    assert hub == cl.resolve_hub_model(args.hub_spec, args, offline=True)
+    assert len(hub.files) == 4 and hub.host_table_lazy and hub.host_table
+    assert sum(f.size for f in hub.all_files()) == total
+    assert cl.free_host_ram(hub) == 56 * cl.GIB
+    assert cl.free_host_ram(cl.resolve_hub_model("qwen4", args, offline=True)) == 56 * cl.GIB - 21760487616
+    args.model = hub.path(hub.files[0])
+    args.draft = hub.path(hub.draft) if draft else None
+    plan = cl._plan_from_args(args, hub)
+    h, p = args.run_memory
+    assert p.sku == XS and p.weights == pytest.approx(175242373792 / cl.GIB)
+    assert p.model.extra_host == 32 and p.direct is None
+    assert p.gpu + p.host + p.spill == pytest.approx(p.weights + p.model.state + p.model.extra_gpu + 32)
+    fit = cl._download_fit(hub, plan, args.run_memory)
+    assert all(x in fit for x in (cl._gib(total), "163.21 GiB", "194.56 GiB", "disk-backed", "1 GiB reserve",
+                                  "speed and minimum RAM are unmeasured"))
+    server = Path("server")
+    server.touch()
+    plan = replace(plan, cmd=[str(server), *plan.cmd[1:]])
+    hub.folder.mkdir(parents=True)
+    cl._part_path(hub.path(hub.host_table)).write_bytes(b"abc")
+    monkeypatch.setattr(cl, "_free_disk", lambda _: total - 3 + cl.GIB - 1)
+    with pytest.raises(cl.LaunchConfigError, match="not enough disk"):
+        cl.preflight_download(hub, plan)
+    monkeypatch.setattr(cl, "_free_disk", lambda _: total - 3 + cl.GIB)
+    cl.preflight_download(hub, plan)
+    args.model.touch()
+    args.dry_run = False
+    monkeypatch.setattr(cl, "read_gguf_layout", lambda _: object())
+    monkeypatch.setattr(cl, "gpu_weight_bytes", lambda *_: 160 * cl.GIB)
+    monkeypatch.setattr(cl, "read_gguf_expert_bytes", lambda _: 150 * cl.GIB)
+    monkeypatch.setattr(cl, "read_gguf_host_table_bytes", lambda _: 0)
+    monkeypatch.setattr(cl, "estimate_context_mib", lambda *a, **kw: (1024, 512))
+    _, final = cl._local_memory(args, plan, hub)
+    assert final.model.extra_host == 32 and final.weights == 160 and final.host < h.available
+
+
+@pytest.mark.parametrize("system,host", [("windows", replace(WIN, vram=32, free=31)), ("linux", LINUX)])
+def test_deepseek_launch_after_download(monkeypatch, capsys, system, host):
+    calls = []
+    monkeypatch.setattr(cl, "_run_facts", lambda *_: host)
+    monkeypatch.setattr(cl, "_override_compute_cap", lambda **kw: "8.6")
+    monkeypatch.setattr(cl, "read_mem_available_bytes", lambda: 256 * cl.GIB)
+    monkeypatch.setattr(cl, "_free_disk", lambda _: 400 * cl.GIB)
+    monkeypatch.setenv("CHONK_QWEN4_HOST_PLE", "1")
+    monkeypatch.setattr(cl, "download_hub_model", lambda hub: calls.append(hub))
+    monkeypatch.setattr(cl.subprocess, "run",
+                        lambda cmd, **kw: calls.append((cmd, kw["env"])) or SimpleNamespace(returncode=17))
+    Path("llama-server.exe" if system == "windows" else "llama-server").touch()
+    assert cl.main(["run", "deepseek41", "--os", system, "--threads", "8", "--vram-gib", "32",
+                    "--bin-dir", ".", "--force-draft"]) == 17
+    hub, (cmd, env) = calls
+    assert len(hub.all_files()) == 6 and "CHONK_QWEN4_HOST_PLE" not in env
+    assert cmd[cmd.index("-lm") + 1] == "mmap"
+    assert cmd[cmd.index("--ple") + 1].endswith(hub.host_table.name)
+    assert cmd[cmd.index("-md") + 1].endswith(hub.draft.name)
+    assert "365.36 GiB + 1 GiB reserve" in capsys.readouterr().err
+
+
+def test_deepseek_draft_vram_before_download(monkeypatch, capsys):
+    monkeypatch.setattr(cl, "_run_facts", lambda *_: WIN)
+    monkeypatch.setattr(cl, "_override_compute_cap", lambda **kw: "8.6")
+    monkeypatch.setattr(cl, "read_mem_available_bytes", lambda: 112 * cl.GIB)
+    assert cl.main(["run", "deepseek41", "--os", "windows", "--threads", "8",
+                    "--vram-gib", "24", "--force-draft"]) == 2
+    assert "CHONK-E101" in capsys.readouterr().err
+
+
+def test_deepseek_plan_guard():
+    args = cl.parse_args(["run", "deepseek41", "--dry-run"])
+    hub = cl.resolve_hub_model(args.hub_spec, args, offline=True)
+    args.model = hub.path(hub.files[0])
+    plan = cl._plan_from_args(args, hub)
+    assert plan.host_table_lazy
+    for flag in ("-lm", "--load-mode"):
+        with pytest.raises(cl.LaunchConfigError, match="mmap"):
+            cl.validate_launch_plan(replace(plan, cmd=plan.cmd + [flag, "none"]))
+    with pytest.raises(cl.LaunchConfigError, match="already supplies"):
+        hub.finish_plan(plan)
+
+
+def test_deepseek_split_selection():
+    args = cl.parse_args(["run", "deepseek41", "--dry-run", "--force-draft"])
+    hub = cl.resolve_hub_model(args.hub_spec, args, offline=True)
+    files = list(reversed(hub.all_files()))
+    assert cl._select_hub_files("other/repo", XS, files, split_ok=False)[0] == hub.files
+    with pytest.raises(cl.LaunchConfigError, match="no file"):
+        cl._select_hub_files("other/repo", "Q8_0", files, split_ok=False)
+    for invalid in (files[:-1], files + [files[-1]]):
+        with pytest.raises(cl.LaunchConfigError, match="only|duplicate"):
+            cl._select_hub_files("other/repo", XS, invalid, split_ok=False)
 
 
 def test_one_listing_available_only(monkeypatch):

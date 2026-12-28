@@ -10,13 +10,16 @@ The [v2.5.0 installers](../../README.md#quickstart) include `chonk run ling33` a
 | `glm54` | `IQ2_XS` | [754B and optional DFlash2](glm54.md) |
 | `nemo422b` | `IQ2_M` | [Flash 422B](nemo422b.md) |
 | `ling33` | `IQ2_XS` | [14 shards and optional DSpark](ling33.md) |
+| `deepseek41` | `IQ2_XS-Q6p` | [Flash 1214 text, four shards, mapped Engram and optional DSpark](deepseek41.md) |
 | `glm47flash` | `Q8_0-BF16p` | [GLM-4.7-Flash](glm47flash.md) |
 | `ornith15` | `Q4_K_M-Q8p` | [Ornith-1.5](ornith15.md) |
 | `cascade3` | `Q5_1-F16p` | [Cascade-3](cascade3.md) |
 
-For local files, see [GLM-5.3-Flash](glm53flash.md), [DeepSeek-V4.1-Flash](deepseek41.md) and [other MoE presets](other-moe.md). These page names are not download aliases.
+For local files, see [GLM-5.3-Flash](glm53flash.md) and [other MoE presets](other-moe.md). These page names are not download aliases.
 
 ## Plan the download
+
+The DeepSeek alias requires the current source launcher. Drafting is off by default. It downloads 357.76 GiB for text or 365.36 GiB with `--force-draft`. Keep another 1 GiB free for either plan. The [pinned manifest](deepseek41.md) lists each file and SHA-256.
 
 Use `chonk serve MODEL.gguf` for a local model or `chonk -hf OWNER/REPO:QUANT` to download one. A dash in a checksum column means no verified hash is listed.
 

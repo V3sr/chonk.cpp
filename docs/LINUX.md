@@ -102,6 +102,10 @@ Start without a draft. Verifying draft tokens can require extra expert uploads e
 
 In v2.5.0, run `chonk run ling33` for Ling-3.3-flash text inference (`bailingmoe3`). Add `--force-draft` for DSpark. See the [Ling recipe](models/ling33.md) and [supported models](models/README.md) for pack sizes and checksums.
 
+With the current source launcher, preview DeepSeek-V4.1-Flash-1214 offline with `python3 chonk_launch.py run deepseek41 --dry-run`. Remove `--dry-run` to fetch the [pinned text pack](models/deepseek41.md). Allow 357.76 GiB for the files plus 1 GiB free. With `--force-draft`, allow 365.36 GiB plus the same reserve.
+
+The four backbone shards occupy 163.21 GiB. The launcher passes the first to `-m` and the separate 194.56 GiB Engram to `--ple` with `-lm mmap --lazy-mode on`. Keep the files on fast local storage in a path without commas. Engram reads can still hit disk when the experts fit in RAM. The 32 GiB host allowance is provisional. Speed and minimum RAM are unmeasured.
+
 The launcher also recognizes GLM-5.4 (`glm-loop`), GLM-5.3-Flash (`glm5-next`), NemoChonk-Flash-422B, DeepSeek-V4.1-Flash (`deepseek41`), MiniMax-M3, Kimi-K3.1, Step-3.5 and Mistral-Large-4.
 
 For large MoEs on CUDA, the launcher uses the expert cache unless the GGUF layout shows that the model fits in VRAM. With automatic memory selection, it maps the file (`-lm auto`) above 0.75x free RAM and enables direct NVMe reads for missing experts above 1.2x free RAM. Hy4.1-flash excludes the lazily mapped Engram shard from its pinned-memory calculation.

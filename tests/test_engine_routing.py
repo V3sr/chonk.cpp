@@ -157,11 +157,103 @@ def test_serve_auto(capsys):
     assert "llama-server" in out.out and "model.gguf" in out.out
 
 
-@pytest.mark.parametrize("alias", ["deepseek41", "deepseek-v4.1", "deepseek-v4.1-flash"])
-def test_pending_pack(capsys, alias):
-    assert all(alias not in (p.alias, *p.aliases) for p in cl.MODEL_PACKS)
-    out, _ = launch(capsys, ["run", alias, "--dry-run"], code=2)
-    assert "not published" in out.err and "-m <local.gguf>" in out.err and "-hf OWNER/REPO" in out.err
+DS_STEM = "DeepSeek-V4.1-Flash-1214"
+DS_REPO = f"V3sr/{DS_STEM}-chonk-GGUF"
+DS_REV = "9fb192567de47aa12c0325b98b49d44901d41903"
+DS_SHARDS = [f"{DS_STEM}-IQ2_XS-Q6p-{i:05d}-of-00004.gguf" for i in range(1, 5)]
+DS_TABLE = f"{DS_STEM}-engram-Q8_0.gguf"
+DS_DRAFT = f"{DS_STEM}-DSpark-Q4_K_M.gguf"
+
+
+@pytest.mark.parametrize("alias", [
+    "deepseek41", "deepseek-v4.1", "deepseek-v4.1-flash", "deepseek41flash", "deepseekv41flash",
+    "deepseekv41", "deepseek41:IQ2_XS", "deepseek41:IQ2_XS-Q6p", DS_REPO, f"{DS_REPO}:IQ2_XS-Q6p",
+])
+@pytest.mark.parametrize("system", ["windows", "linux"])
+def test_deepseek_pack(capsys, alias, system):
+    out, line = launch(capsys, ["run", alias, "--os", system, "--dry-run", "--json",
+                                "--ram-gib", "512", "--sm", "120", "--vram-gib", "32"])
+    assert "reason=hub_compat" in line
+    data = json.loads(out.out)
+    dl, cmd = data["download"], data["cmd"]
+    assert dl["repo"] == DS_REPO and dl["quant"] == "IQ2_XS" and dl["host_table_lazy"]
+    assert [f["name"] for f in dl["files"]] == DS_SHARDS + [DS_TABLE]
+    assert [f["size"] for f in dl["files"]] == [43873019456, 43738638688, 44970688288, 42660027360, 208902736768]
+    for f in dl["files"]:
+        assert f["revision"] == DS_REV and len(f["sha256"]) == 64
+        assert f["url"] == f"https://huggingface.co/{DS_REPO}/resolve/{DS_REV}/{f['name']}"
+    assert value(cmd, "-m").endswith(DS_SHARDS[0])
+    assert value(cmd, "--ple").endswith(DS_TABLE)
+    assert value(cmd, "--lazy-mode") == "on" and value(cmd, "-lm") == "mmap"
+    assert not {"-ot", "-md", "--spec-draft-model", "--spec-type", "--mmproj"} & set(cmd)
+    assert "CHONK_QWEN4_HOST_PLE" not in out.out
+    assert "RAM-resident" not in out.out and "disk-backed" in out.out
+
+
+def test_deepseek_draft_and_local_overrides(capsys):
+    argv = ["run", "deepseek41", "--force-draft", "--dry-run", "--json"]
+    data = json.loads(launch(capsys, argv)[0].out)
+    cmd, files = data["cmd"], data["download"]["files"]
+    assert [f["name"] for f in files] == DS_SHARDS + [DS_TABLE, DS_DRAFT]
+    assert files[-1]["revision"] == DS_REV and files[-1]["size"] == 8153296032
+    assert value(cmd, "-md").endswith(DS_DRAFT) and value(cmd, "--spec-type") == "draft-dspark"
+    assert "--spec-draft-model" not in cmd
+    data = json.loads(launch(capsys, argv + ["-md", "local.gguf", "--mmproj", "vision.gguf"])[0].out)
+    assert len(data["download"]["files"]) == 5
+    assert value(data["cmd"], "--spec-draft-model") == "local.gguf"
+    assert value(data["cmd"], "--mmproj") == "vision.gguf"
+
+
+def test_deepseek_manifest_and_docs():
+    args = cl.parse_args(["run", "deepseek41", "--dry-run", "--force-draft"])
+    hub = cl.resolve_hub_model(args.hub_spec, args, offline=True)
+    guide = (Path(cl.__file__).parent / "docs/models/deepseek41.md").read_text(encoding="ascii")
+    assert DS_REV in guide
+    for f in hub.all_files():
+        assert f"| `{f.name}` | {f.size:,} | `{f.sha256}` |" in guide
+    assert [f.sha256 for f in hub.all_files()] == [
+        "6ed8a8fd765b475dd26b9d970046cba9b508237a43de5b28d40c597c1e0261ee",
+        "8685f61bb9d07416c3daaecdaa5fed8f49f98c92076b3bf24cb3fa99459e1c4a",
+        "ac7a5411697405a033972c845d489c8fcc302c018b00b2907acdfb8e9934081e",
+        "f9445f20cde9e2d56280fa1daf2ea75e3a3d26ed8c5574f829734792b884c0f9",
+        "a74221a41a6b48e4e474c3c414f2faaa2afdbd68e023a257803bd0b3e76d940c",
+        "9c58fa97d7659ae01d073c628a41d735b5785fba330bc3bd1fd59a351369369b",
+    ]
+
+
+def test_deepseek_wrong_revision(monkeypatch):
+    pack = cl._pack_aliases()["deepseek41"]
+    first, *rest = pack.pinned_listing
+    broken = replace(pack, pinned_listing=(replace(first, revision="a" * 40), *rest))
+    monkeypatch.setattr(cl, "MODEL_PACKS", (broken,))
+    args = cl.parse_args(["run", "deepseek41"])
+    with pytest.raises(cl.LaunchConfigError, match="revision"):
+        cl.resolve_hub_model(args.hub_spec, args, offline=False)
+
+
+def test_deepseek_resume_and_hash(monkeypatch):
+    args = cl.parse_args(["run", "deepseek41", "--dry-run"])
+    hub = cl.resolve_hub_model("deepseek41", args, offline=True)
+    table = replace(hub.host_table, size=6, sha256=hashlib.sha256(b"abcdef").hexdigest())
+    hub = replace(hub, files=(), host_table=table)
+    hub.folder.mkdir(parents=True)
+    path = hub.path(table)
+    partial = cl._part_path(path)
+    partial.write_bytes(b"abc")
+
+    def resume(req, timeout):
+        assert req.get_header("Range") == "bytes=3-"
+        assert req.full_url == f"https://huggingface.co/{DS_REPO}/resolve/{DS_REV}/{DS_TABLE}"
+        response = io.BytesIO(b"def")
+        response.status = 206
+        return response
+
+    monkeypatch.setattr(cl.urllib.request, "urlopen", resume)
+    cl.download_hub_model(hub)
+    assert path.read_bytes() == b"abcdef" and not partial.exists()
+    path.write_bytes(b"broken")
+    with pytest.raises(cl.LaunchConfigError, match="SHA-256 mismatch"):
+        cl.download_hub_model(replace(hub, host_table=replace(table, revision="a" * 40)))
 
 
 @pytest.mark.parametrize("dry", [[], ["--dry-run"]])
