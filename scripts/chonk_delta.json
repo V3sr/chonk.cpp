@@ -442,7 +442,8 @@
     "test-chonk-adaptive-spec-1-union-1",
     "test-chonk-adaptive-spec-10-union-0",
     "test-chonk-adaptive-spec-10-union-1",
-    "test-chonk-prefill-mixed-banks"
+    "test-chonk-prefill-mixed-banks",
+    "test-chonk-shared-prefix"
   ],
   "build_targets": [
     "test-chonk-prefill",
@@ -498,7 +499,8 @@
     "test-chonk-v26-gemv-rpb",
     "test-chonk-chpk",
     "test-chonk-adaptive-spec",
-    "test-chonk-prefill-mixed-banks"
+    "test-chonk-prefill-mixed-banks",
+    "test-chonk-shared-prefix"
   ],
   "slots": [
     {
@@ -1226,6 +1228,25 @@
       "flags": [
         "CHONK_PREFILL_TIER_SPARSE"
       ],
+      "required_receipts": []
+    },
+    {
+      "slot": "23",
+      "milestone": "v2.6",
+      "max_upstream_files": 0,
+      "max_upstream_add": 0,
+      "max_upstream_del": 0,
+      "allowed_upstream_paths": [],
+      "upstream_file_budgets": {},
+      "added_engine_files": [
+        "src/chonk/shared-prefix-plan.h",
+        "tests/chonk/test-chonk-shared-prefix.cpp"
+      ],
+      "running_added_count": 228,
+      "new_ctests": [
+        "test-chonk-shared-prefix"
+      ],
+      "flags": [],
       "required_receipts": []
     }
   ]

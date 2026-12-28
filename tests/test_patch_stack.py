@@ -100,6 +100,7 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
         "src/chonk/expert-store.h",
         "src/chonk/nvme-direct.cpp",
         "src/chonk/route-trace.cpp",
+        "src/chonk/shared-prefix-plan.h",
         "src/chonk/visit-schedule.h",
         "src/llama-context.cpp",
         "src/llama-graph.cpp",
@@ -108,12 +109,13 @@ def test_patch_touches_expected_files_once(patch_text: str) -> None:
         "src/llama-moe-cache.h",
         "src/models/nemochonk.cpp",
         "src/models/qwen4exp.cpp",
+        "tests/chonk/test-chonk-shared-prefix.cpp",
         "tests/chonk/test-draft-fit.cpp",
     }
     assert expected <= set(files), f"Missing from the patch: {sorted(expected - set(files))}"
     new = patch_text.count("\nnew file mode ")
     desktop_sha = "bb46fccc69afa6fef4b9d148dc02cf169288a9961777e821b467933583bfca90"
-    counts = (99, 209) if hashlib.sha256(patch_text.encode()).hexdigest() == desktop_sha else (109, 226)
+    counts = (99, 209) if hashlib.sha256(patch_text.encode()).hexdigest() == desktop_sha else (109, 228)
     assert (len(files) - new, new) == counts, "Update the file counts in README.md and docs/BENCHMARKS.md too"
 
 
@@ -322,6 +324,10 @@ FEATURES: dict[str, tuple[str, ...]] = {
         "run_direct",
         "submit_async",
         "CHONK_NVME_SHADOW_PREFETCH",
+    ),
+    "slot23-shared-prefix": (
+        "plan_shared_prefix(",
+        "llama_build_and_test(test-chonk-shared-prefix.cpp LABEL main)",
     ),
     "slot22-prefill-tier-sparse": (
         'CHONK_ENV_ENTRY("CHONK_PREFILL_TIER_SPARSE", "bool", "0", "0..1", "engine", "NONE")',
