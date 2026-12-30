@@ -7,7 +7,7 @@
 
 <a name="chonkcpp"></a>Run 95B to 560B MoE models on one GPU with RAM or NVMe offload.
 
-[Quickstart](#quickstart) | [Models](#models) | [Clients](#clients) | [v2.5.0 highlights](#v250-highlights) | [Source builds](#source-builds) | [Docs](#docs) | [Releases](https://github.com/V3sr/chonk.cpp/releases)
+[Quickstart](#quickstart) | [Models](#models) | [Clients](#clients) | [v2.6.0 highlights](#v260-highlights) | [Source builds](#source-builds) | [Docs](#docs) | [Releases](https://github.com/V3sr/chonk.cpp/releases)
 
 ## GPUs & Speed
 
@@ -20,11 +20,14 @@
 
 Cold / Warm decode in tok/s (RAM follows GPU order). v2.4.1 (3-prompt / 2-prompt geometric means): Nemo on both GPUs, Hy on 3090. v2.5.0 (single-request 300 tok, engine `23727490`; 3090 Ling RAM from earlier build `1fba03fb`): Hy and Ling on PCIe 5.0 x16 RTX 5090, Ling SSD on 3090 (real 62.7 GiB 64 GB PC; zero-override default 5.83 / 5.60 at 35.8 GiB) and 5090 (capped to 53.6 GiB RSS on a 251 GiB host, 13.7 GB/s SSD reads). Same-box PCIe 5.0 5090 Hy4.1 vs mainline `llama.cpp --moe-cache-mib` (no draft, 68.45 cold): 71.57 chonk no draft, 103.23 chonk + DFly2.1 (1.51x). `llama.cpp 5090ef28` does not load this Ling GGUF; Ling KLD vs BF16 is not measured yet. [Full benchmarks & methodology](docs/benchmarks/README.md).
 
-## v2.5.0 Highlights
+## v2.6.0 Highlights
 
-- **Ling-3.3-flash 560B** on one GPU: **6.43 / 6.14 tok/s** on a real 64 GB PC + RTX 3090 (53.6 GiB RSS, opt-in SSD spill; 5.83 / 5.60 zero-override), **15.34 / 15.14 tok/s** on RTX 5090 at 53.6 GiB RSS, and **33.00 / 32.18 tok/s** in RAM on PCIe 5.0 RTX 5090 (49.91 / 54.95 on PRO 6000 S with DSpark).
-- **Hy4.1-flash 220B** on PCIe 5.0 RTX 5090: **103.23 cold / 105.66 warm tok/s** with DFly2.1 (1.51x vs mainline `llama.cpp --moe-cache-mib` without a draft; +3% to +5% warm prefill).
-- Automatic Linux NVMe/HostTier spill defaults, fast-open CPK4 packs (14.08 GB/s on 4x Gen5 RAID0), and `chonk connect` for Claude Code, Cursor or OpenClaw. [v2.5.0 release](https://github.com/V3sr/chonk.cpp/releases/tag/v2.5.0) | [Release notes](docs/releases.md)
+- Fixed the v2.5.0 and v2.5.1 startup crash in `chonk run nemochonk` ([#28](https://github.com/V3sr/chonk.cpp/issues/28)).
+- `chonk run deepseek41` starts [DeepSeek-V4.1-Flash-1214](docs/models/deepseek41.md) with on-demand reads from the `Q8_0` Engram table (`--ple --lazy-mode on`).
+- Opt in to RAM reuse during sparse NVMe prefill with `CHONK_PREFILL_TIER_SPARSE=1`.
+- MoE cache telemetry skips empty reports ([#7](https://github.com/V3sr/chonk.cpp/issues/7)). The [OpenCode guide](docs/CLIENTS.md#opencode) covers Jinja errors caused by out-of-order messages ([#26](https://github.com/V3sr/chonk.cpp/issues/26)).
+
+[v2.6.0 release](https://github.com/V3sr/chonk.cpp/releases/tag/v2.6.0) | [Release notes](docs/releases.md) | [Ling 560B and Hy4.1 220B cold/warm results](#gpus--speed)
 
 ## Quickstart
 

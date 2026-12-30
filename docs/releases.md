@@ -4,54 +4,60 @@
 
 ## What's New in v2.6.0
 
-This release uses `llama.cpp` base `5090ef28` and engine `2e9fb79b`. See the [full build pins](V2_RELEASE_ROADMAP.md#engine-provenance).
+- Fixed the v2.5.0 and v2.5.1 startup crash in `chonk run nemochonk` ([#28](https://github.com/V3sr/chonk.cpp/issues/28)). NemoChonk disables `rs_replay` while compact GDP snapshots are active.
+- `chonk run deepseek41` starts [DeepSeek-V4.1-Flash-1214](models/deepseek41.md) and reads the `Q8_0` Engram table on demand (`--ple --lazy-mode on`).
+- Set `CHONK_PREFILL_TIER_SPARSE=1` to reuse experts cached in RAM during sparse NVMe prefill waves. This is off by default.
+- Telemetry skips empty MoE cache reports and logs prompt checkpoint timings ([#7](https://github.com/V3sr/chonk.cpp/issues/7)).
+- The [OpenCode guide](CLIENTS.md#opencode) covers Jinja errors caused by out-of-order tool calls and replies ([#26](https://github.com/V3sr/chonk.cpp/issues/26)).
 
-- Fixes the `chonk run nemochonk` startup crash ([#28](https://github.com/V3sr/chonk.cpp/issues/28)) that affected v2.5.0 and v2.5.1 by disabling `rs_replay` when NemoChonk compact GDP snapshots are active.
-- Adds one-command `chonk run deepseek41` for [DeepSeek-V4.1-Flash-1214](models/deepseek41.md) with `--ple --lazy-mode on` for the `Q8_0` Engram table.
-- Adds opt-in NVMe prefill RAM reuse (`CHONK_PREFILL_TIER_SPARSE=1`, off by default) for sparse prefill waves, plus Issue [#7](https://github.com/V3sr/chonk.cpp/issues/7) telemetry logging and Issue [#26](https://github.com/V3sr/chonk.cpp/issues/26) OpenCode client notes.
+`llama.cpp` base `5090ef28` | Engine `2e9fb79b` | [Full build pins](V2_RELEASE_ROADMAP.md#engine-provenance)
 
 ## What's New in v2.5.1
 
-This release uses `llama.cpp` base `5090ef28` and engine `10175ab6`. See the [full build pins](V2_RELEASE_ROADMAP.md#engine-provenance).
+All three options are off by default.
 
-- Opt-in mixed-quant overlapped prefill streaming (`CHONK_PREFILL_STREAM_MIXED=1`, off by default), contributed by `@chadstthomas-svg` in [PR #27](https://github.com/V3sr/chonk.cpp/pull/27) for mixed quantized expert types with `LLAMA_MOE_PREFILL_STAGE_OVERLAP=1`.
-- Opt-in `CHONK_SPEC_UNION=1` now allows `--jinja` chat template stop strings (`antiprompt`) while preserving stop-word truncation via `process_token()`.
-- Opt-in `CHONK_IQ_LOP3_GEMV=1` restricts `MUL_MAT_ID` dispatch to `ncols_dst == 1` so multi-row speculative verification falls back cleanly to stock MMVQ/MMQ.
+- With `LLAMA_MOE_PREFILL_STAGE_OVERLAP=1`, set `CHONK_PREFILL_STREAM_MIXED=1` to stream experts of different quantization types during overlapped prefill ([PR #27](https://github.com/V3sr/chonk.cpp/pull/27) by `@chadstthomas-svg`).
+- `CHONK_SPEC_UNION=1` now accepts `--jinja` chat template stop strings (`antiprompt`). `process_token()` still truncates output at stop words.
+- `CHONK_IQ_LOP3_GEMV=1` limits `MUL_MAT_ID` dispatch to `ncols_dst == 1`. Multi-row speculative verification falls back to stock MMVQ/MMQ.
+
+`llama.cpp` base `5090ef28` | Engine `10175ab6` | [Full build pins](V2_RELEASE_ROADMAP.md#engine-provenance)
 
 ## What's New in v2.5.0
 
-This release uses `llama.cpp` base `5090ef28` and engine `315052d5`. See the [full build pins](V2_RELEASE_ROADMAP.md#engine-provenance).
+- `chonk run ling33` picks a [Ling-3.3-flash](models/ling33.md) text pack for your hardware. Add `--force-draft` to enable drafting with verified DSpark revision `6c9c4f97`.
+- `chonk run` plans memory use and downloads missing files. [`chonk connect`](CLIENTS.md) prints client settings. `chonk doctor --share` saves a redacted hardware report locally without uploading it.
+- With [NVMe spill](LINUX.md#glm-54-deepseek-v41-flash-and-large-moe-models), `chonk run` automatically enables HostTier reservations, tier management, prefill and pageable expansion. If RAM permits, pageable memory supplements pinned memory to reach the 48-50 GiB HostTier budget.
+- Experimental flags `CHONK_NVME_IORING`, `CHONK_NVME_SHADOW_PREFETCH` and `CHONK_DUALBANK_ENABLE` remain off by default.
 
-- `chonk run ling33` selects a [Ling-3.3-flash](models/ling33.md) text pack for your hardware. Drafting is off by default. Add `--force-draft` for the verified DSpark revision `6c9c4f97`.
-- `chonk run` plans memory and downloads missing files. [`chonk connect`](CLIENTS.md) prints client settings. `chonk doctor --share` generates a redacted hardware report locally without uploading it.
-- On [NVMe spill](LINUX.md#glm-54-deepseek-v41-flash-and-large-moe-models), `chonk run` enables HostTier reservations, tier management, prefill and pageable expansion automatically. With enough free RAM, pageable memory can fill the gap between the pinned allocation and a 48-50 GiB HostTier budget.
-- Experimental options including `CHONK_NVME_IORING`, `CHONK_NVME_SHADOW_PREFETCH` and `CHONK_DUALBANK_ENABLE` remain off by default.
+`llama.cpp` base `5090ef28` | Engine `315052d5` | [Full build pins](V2_RELEASE_ROADMAP.md#engine-provenance)
 
 ## What's New in v2.4.2
 
-The [published v2.4.2 release](https://github.com/V3sr/chonk.cpp/releases/tag/v2.4.2) uses `llama.cpp` base `80ca635` and engine `5385768`. See the [source build notes](../README.md#source-builds) for this checkout's pins.
-
 - CUDA again uses upstream multi-CTA `top_k_radix_cuda` for top-k inputs above 65K ([#7](https://github.com/V3sr/chonk.cpp/issues/7)). Wide-step fusion now checks for overlap.
-- Startup seeding now accounts for prefill headroom and the host-to-device transfer budget. The release also fixes skipped DFly2.1 drafts and host RAM estimates for on-demand vision projectors.
-- The launcher adds `glm54` and `nemo422b`. The release also suppresses a misleading `--moe-cache-cpu-share` hint for pinned CUDA experts.
+- Startup seeding accounts for prefill headroom and the host-to-device transfer budget. Fixed skipped DFly2.1 drafts and host RAM estimates for on-demand vision projectors.
+- Added `glm54` and `nemo422b` to the launcher. Removed a misleading `--moe-cache-cpu-share` hint for pinned CUDA experts.
 - The Windows installer handles execution policy, full paths and OEM encoding for `chonk.cmd`.
+
+[Published v2.4.2](https://github.com/V3sr/chonk.cpp/releases/tag/v2.4.2) used `llama.cpp` base `80ca635` and engine `5385768`. See [source builds](../README.md#source-builds) for this checkout's pins.
 
 ### v2.4.1
 
 - Fixed biased-router scoring in `--chonk-fast` and cache sizing with `--no-mmproj-offload`. The loader accepts BF16 `engram_lookup_norm` and bare `exp_probs_b`.
-- Added optional startup seeding and adaptive drafting (`CHONK_DFLY21_EWMA_ADAPT=1`), plus checks for drafting on large 4-bit MoEs with 24 GB cards and Windows `mmap` with HostTier.
+- Added optional startup seeding and adaptive drafting (`CHONK_DFLY21_EWMA_ADAPT=1`).
+- Added checks for large 4-bit MoE drafting on 24 GB cards and Windows `mmap` with HostTier.
 
 ### v2.4.0
 
-- Added Hy4.1-flash with a lazily mapped Engram shard, the 0.85B DFly2.1 draft and optional CUDA fusion (`CHONK_HY4_FUSED_OPS=1`) adapted from MIT-licensed `valinor-llm`.
+- Added Hy4.1-flash with a lazily mapped Engram shard and the 0.85B DFly2.1 draft. Optional CUDA fusion (`CHONK_HY4_FUSED_OPS=1`) adapts code from MIT-licensed `valinor-llm`.
 - Added `--chonk-fast` and HostTier, a RAM cache for experts read from disk. [PR #15](https://github.com/V3sr/chonk.cpp/pull/15) added partial `CUDA_Host` pinning through `HostCopyPlan`.
-- Fixed an out-of-bounds write for negative expert IDs in `mmvq.cu` ([#9](https://github.com/V3sr/chonk.cpp/issues/9)) and aligned DFlash-2 with upstream changes #35740 and #35503.
+- Fixed an out-of-bounds write for negative expert IDs in `mmvq.cu` ([#9](https://github.com/V3sr/chonk.cpp/issues/9)). Updated DFlash-2 for upstream changes #35740 and #35503.
 
 ### v2.3
 
-- `chonk run nemochonk` downloads missing files and starts the server. `chonk serve` and `chonk -hf` use `--preset auto`. Check your setup with `chonk doctor` and print [client settings](CLIENTS.md) with `chonk clients openai`.
+- `chonk run nemochonk` downloads missing files and starts the server. `chonk serve` and `chonk -hf` use `--preset auto`.
+- `chonk doctor` checks your setup. `chonk clients openai` prints [client settings](CLIENTS.md).
 - CUDA checks GGUF metadata for VRAM fit. For [large models](LINUX.md#glm-54-deepseek-v41-flash-and-large-moe-models), it maps files above 0.75x free RAM and reads missing experts from NVMe above 1.2x.
-- The [engine and launcher](BENCHMARKS.md#day-1-glm-54-and-deepseek-v41-flash-support) added GLM-5.4 and DeepSeek-V4.1-Flash support.
+- The [engine and launcher](BENCHMARKS.md#day-1-glm-54-and-deepseek-v41-flash-support) support GLM-5.4 and DeepSeek-V4.1-Flash.
 - `f1abcd2` groups chonk code behind [six interfaces](BENCHMARKS.md#what-changed-in-the-engine). `GET /chonk_stats` reports cache, prefill and batch counters.
 - When `-ctk` uses fewer than 8 bits, the Qwen4 sparse index defaults to `q8_0`.
 
@@ -63,7 +69,9 @@ The [published v2.4.2 release](https://github.com/V3sr/chonk.cpp/releases/tag/v2
 
 ### v2.1
 
-- Single-sweep prefill overlaps transfers with `gdp3_v2` and adds a 4x faster BF16 `lightning_indexer` and Blackwell MXFP8.
-- Added `--pin-experts` and `--disk-stream` ([#10](https://github.com/V3sr/chonk.cpp/pull/10)), automatic `-ub` scaling at 128K to 1M context ([#17](https://github.com/V3sr/chonk.cpp/issues/17)), `--mmproj-on-demand` ([#13](https://github.com/V3sr/chonk.cpp/pull/13)) and a sparse attention cap ([#14](https://github.com/V3sr/chonk.cpp/pull/14)).
-- CUDA builds added A100 support. RTX 5090 reached 764.6 tok/s on code edits. CPU improvements cover top-k filtering, n-gram lookup beyond 64K and host cache planning.
-- Added the `[chonk]` startup banner, draft VRAM sizing fix, host-range checks and `GGML_CUDA_GRAPH_VERIFY=1`.
+- Single-sweep prefill overlaps transfers with `gdp3_v2`. Added a 4x faster BF16 `lightning_indexer` and Blackwell MXFP8 support.
+- Added `--pin-experts` and `--disk-stream` ([#10](https://github.com/V3sr/chonk.cpp/pull/10)), plus `--mmproj-on-demand` ([#13](https://github.com/V3sr/chonk.cpp/pull/13)).
+- `-ub` scales automatically at 128K to 1M context ([#17](https://github.com/V3sr/chonk.cpp/issues/17)). Added a sparse attention cap ([#14](https://github.com/V3sr/chonk.cpp/pull/14)).
+- CUDA builds support A100. The RTX 5090 reached 764.6 tok/s on code edits.
+- Improved CPU top-k filtering, n-gram lookup beyond 64K and host cache planning.
+- Fixed draft VRAM sizing. Added the `[chonk]` startup banner, host-range checks and `GGML_CUDA_GRAPH_VERIFY=1`.
